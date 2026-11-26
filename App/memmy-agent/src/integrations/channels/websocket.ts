@@ -3576,16 +3576,19 @@ export class WebSocketChannel extends BaseChannel {
     }
     if (got === "/webui/bootstrap") return this.handleBootstrap(connection, request);
     const dingLogin = got.match(/^\/api\/channels\/dingtalk\/login\/(start|poll|cancel)$/);
+    const wecomLogin = got.match(/^\/api\/channels\/wecom\/login\/(start|poll|cancel)$/);
     const dingOffice = got.match(/^\/api\/channels\/dingtalk\/office\/(state|start|cancel|disable)$/);
-    if (dingLogin || dingOffice) {
+    if (dingLogin || wecomLogin || dingOffice) {
       if (!this.checkApiToken(request)) return httpError(401, "Unauthorized");
       if (!this.channelAdmin) return httpError(503, "channel admin unavailable");
       if (String(request.method ?? "GET").toUpperCase() !== "POST") return httpError(405, "Method Not Allowed");
       try {
         const body = JSON.parse(requestBodyText(request) || "{}");
-        if (!body || typeof body !== "object" || Array.isArray(body)) return httpError(400, "Invalid DingTalk request");
-        if (dingLogin?.[1] === "poll" && (typeof body.pollToken !== "string" || !body.pollToken.trim())) return httpError(400, "pollToken is required");
-        const result = dingLogin
+        if (!body || typeof body !== "object" || Array.isArray(body)) return httpError(400, "Invalid channel request");
+        if ((dingLogin ?? wecomLogin)?.[1] === "poll" && (typeof body.pollToken !== "string" || !body.pollToken.trim())) return httpError(400, "pollToken is required");
+        const result = wecomLogin
+          ? await this.channelAdmin.wecomLogin(wecomLogin[1] as "start" | "poll" | "cancel", body.pollToken)
+          : dingLogin
           ? await this.channelAdmin.dingtalkLogin(dingLogin[1] as "start" | "poll" | "cancel", body.pollToken)
           : await this.channelAdmin.dingtalkOffice(dingOffice![1] as "state" | "start" | "cancel" | "disable", body);
         return httpJsonResponse(result);

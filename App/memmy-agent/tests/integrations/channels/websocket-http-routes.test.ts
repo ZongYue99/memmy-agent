@@ -326,6 +326,22 @@ describe("WebSocket HTTP route helpers", () => {
     expect(admin.dingtalkLogin).toHaveBeenCalledWith("poll", "ding");
   });
 
+  it("protects and routes WeCom QR start, poll and cancellation", async () => {
+    const channel = makeChannel();
+    const headers = withApiToken(channel);
+    const admin = { wecomLogin: vi.fn(async () => ({ status: "pendingQr", pollToken: "wecom" })) };
+    channel.setChannelAdmin(admin as any);
+    const path = "/api/channels/wecom/login/start";
+    expect((await channel.dispatchHttp(localConnection, { path, method: "POST", headers: {}, body: "{}" }))?.status).toBe(401);
+    expect((await channel.dispatchHttp(localConnection, { path, method: "GET", headers }))?.status).toBe(405);
+    expect((await channel.dispatchHttp(localConnection, { path: "/api/channels/wecom/login/poll", method: "POST", headers, body: "{}" }))?.status).toBe(400);
+    for (const action of ["start", "poll", "cancel"]) {
+      const result = await channel.dispatchHttp(localConnection, { path: `/api/channels/wecom/login/${action}`, method: "POST", headers, body: JSON.stringify({ pollToken: "wecom" }) });
+      expect(responseJson(result!)).toMatchObject({ status: "pendingQr" });
+      expect(admin.wecomLogin).toHaveBeenCalledWith(action, "wecom");
+    }
+  });
+
   it("routes channel admin HTTP requests to the injected admin API", async () => {
     const channel = makeChannel();
     const headers = withApiToken(channel);

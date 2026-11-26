@@ -152,6 +152,12 @@ class HttpMemmyAgentAdminClient implements MemmyAgentAdminClient {
     return this.request(`/api/channels/weixin/login/${encodeURIComponent(pollToken)}`, WeixinLoginResponseSchema);
   }
 
+  async wecomLogin(action: "start" | "poll" | "cancel", pollToken?: string) {
+    return this.request(`/api/channels/wecom/login/${action}`, WeixinLoginResponseSchema.extend({
+      expiresAt: z.string().optional(), credentials: z.object({ botId: z.string().min(1), secret: z.string().min(1) }).optional()
+    }), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pollToken }) });
+  }
+
   async dingtalkLogin(action: "start" | "poll" | "cancel", pollToken?: string) {
     return this.request(`/api/channels/dingtalk/login/${action}`, WeixinLoginResponseSchema.extend({
       expiresAt: z.string().optional(), credentials: z.object({ clientId: z.string().min(1), clientSecret: z.string().min(1) }).optional()

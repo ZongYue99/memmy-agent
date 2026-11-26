@@ -67,7 +67,7 @@ const CHANNEL_DEFINITIONS: ChannelDefinitionsResponse = ChannelDefinitionsRespon
       id: "wecom",
       runtimeChannel: "wecom",
       name: "WeCom",
-      authKind: "form",
+      authKind: "qrCode",
       enabled: true,
       capabilities: ["receiveText", "sendText", "receiveMedia", "sendMedia", "streaming"],
       fields: [
@@ -194,25 +194,32 @@ export interface CreateChannelServiceOptions {
 export function createChannelService(options: CreateChannelServiceOptions): ChannelService {
   const toolConnectionAnalytics = options.toolConnectionAnalytics ?? createToolConnectionAnalytics();
 
-  let dingEpoch = 0;
-  let dingQueue: Promise<unknown> = Promise.resolve();
-  let dingPoll: { token: string; epoch: number; result: Promise<ConnectChannelResponse> } | undefined;
-  let dingToken: string | undefined;
-  const expiredDing = () => parseConnectResponse("dingtalk", "expired");
-  const dingLogin = (action: "start" | "poll" | "cancel", token?: string) => {
-    if (!options.memmyAgentAdminClient.dingtalkLogin) throw new Error("DingTalk registration is unavailable. Restart the app.");
-    return options.memmyAgentAdminClient.dingtalkLogin(action, token);
+  type BotProvider = "dingtalk" | "wecom";
+  const registrations: Record<BotProvider, {
+    epoch: number; queue: Promise<unknown>; token?: string;
+    poll?: { token: string; epoch: number; result: Promise<ConnectChannelResponse> };
+  }> = {
+    dingtalk: { epoch: 0, queue: Promise.resolve() },
+    wecom: { epoch: 0, queue: Promise.resolve() },
   };
-  const queueDing = (epoch: number, run: () => Promise<ConnectChannelResponse>) => {
-    const next = dingQueue.catch(() => undefined).then(() => epoch === dingEpoch ? run() : expiredDing());
-    dingQueue = next;
+  const expired = (provider: BotProvider) => parseConnectResponse(provider, "expired");
+  const botLogin = (provider: BotProvider, action: "start" | "poll" | "cancel", token?: string) => {
+    const client = options.memmyAgentAdminClient;
+    const login = provider === "wecom" ? client.wecomLogin : client.dingtalkLogin;
+    if (!login) throw new Error(`${provider} registration is unavailable. Restart the app.`);
+    return provider === "wecom" ? client.wecomLogin!(action, token) : client.dingtalkLogin!(action, token);
+  };
+  const queueRegistration = (provider: BotProvider, epoch: number, run: () => Promise<ConnectChannelResponse>) => {
+    const state = registrations[provider];
+    const next = state.queue.catch(() => undefined).then(() => epoch === state.epoch ? run() : expired(provider));
+    state.queue = next;
     return next;
   };
-  const activateDing = (epoch: number, input: ConnectChannelInput) => queueDing(epoch, async () => {
-    await options.memmyConfigWriter.patchChannelConfig("dingtalk", FORM_CHANNEL_CONNECT.dingtalk!.buildRuntimePatch(input));
-    if (epoch !== dingEpoch) return expiredDing();
-    const result = await options.memmyAgentAdminClient.configureChannel("dingtalk");
-    return epoch === dingEpoch ? parseConnectResponse("dingtalk", result.status) : expiredDing();
+  const activateBot = (provider: BotProvider, epoch: number, input: ConnectChannelInput) => queueRegistration(provider, epoch, async () => {
+    await options.memmyConfigWriter.patchChannelConfig(provider, FORM_CHANNEL_CONNECT[provider]!.buildRuntimePatch(input));
+    if (epoch !== registrations[provider].epoch) return expired(provider);
+    const result = await options.memmyAgentAdminClient.configureChannel(provider);
+    return epoch === registrations[provider].epoch ? parseConnectResponse(provider, result.status) : expired(provider);
   });
 
   return {
@@ -230,19 +237,20 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
 
     async connect(provider, input) {
       try {
-        if (provider === "dingtalk") {
-          const epoch = ++dingEpoch; dingPoll = undefined; dingToken = undefined;
-          await dingLogin("cancel");
-          if (epoch !== dingEpoch) return expiredDing();
-          if (input.clientId || input.clientSecret) return trackChannelConnectResponse(toolConnectionAnalytics, provider, await activateDing(epoch, input));
-          await queueDing(epoch, async () => {
-            await options.memmyAgentAdminClient.stopChannel("dingtalk");
-            return expiredDing();
+        if (provider === "dingtalk" || provider === "wecom") {
+          const state = registrations[provider];
+          const epoch = ++state.epoch; state.poll = undefined; state.token = undefined;
+          await botLogin(provider, "cancel");
+          if (epoch !== state.epoch) return expired(provider);
+          if (provider === "wecom" ? input.botId || input.secret : input.clientId || input.clientSecret) return trackChannelConnectResponse(toolConnectionAnalytics, provider, await activateBot(provider, epoch, input));
+          await queueRegistration(provider, epoch, async () => {
+            await options.memmyAgentAdminClient.stopChannel(provider);
+            return expired(provider);
           });
-          if (epoch !== dingEpoch) return expiredDing();
-          const { credentials: _secret, ...response } = await dingLogin("start");
-          if (epoch !== dingEpoch) return expiredDing();
-          dingToken = response.pollToken;
+          if (epoch !== state.epoch) return expired(provider);
+          const { credentials: _secret, ...response } = await botLogin(provider, "start");
+          if (epoch !== state.epoch) return expired(provider);
+          state.token = response.pollToken;
           return parseConnectResponse(provider, response.status, response);
         }
         if (provider === "wechat") {
@@ -304,23 +312,24 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
     async pollConnect(provider, pollToken) {
       try {
         const normalizedPollToken = requireNonEmptyString(pollToken, "pollToken");
-        if (provider === "dingtalk") {
-          if (dingToken !== normalizedPollToken) return expiredDing();
-          if (dingPoll?.token === normalizedPollToken && dingPoll.epoch === dingEpoch) return dingPoll.result;
-          const epoch = dingEpoch;
+        if (provider === "dingtalk" || provider === "wecom") {
+          const state = registrations[provider];
+          if (state.token !== normalizedPollToken) return expired(provider);
+          if (state.poll?.token === normalizedPollToken && state.poll.epoch === state.epoch) return state.poll.result;
+          const epoch = state.epoch;
           const result = (async () => {
-            const { credentials, ...response } = await dingLogin("poll", normalizedPollToken);
-            if (epoch !== dingEpoch) return expiredDing();
+            const { credentials, ...response } = await botLogin(provider, "poll", normalizedPollToken);
+            if (epoch !== state.epoch) return expired(provider);
             if (response.status !== "connected") return parseConnectResponse(provider, response.status, response);
-            if (!credentials) throw new Error("DingTalk authorization did not include bot credentials");
-            return trackChannelConnectResponse(toolConnectionAnalytics, provider, await activateDing(epoch, credentials));
+            if (!credentials) throw new Error(`${provider} authorization did not include bot credentials`);
+            return trackChannelConnectResponse(toolConnectionAnalytics, provider, await activateBot(provider, epoch, credentials));
           })();
-          dingPoll = { token: normalizedPollToken, epoch, result };
+          state.poll = { token: normalizedPollToken, epoch, result };
           try {
             const response = await result;
-            if (response.status !== "connected" && dingPoll?.result === result) dingPoll = undefined;
+            if (response.status !== "connected" && state.poll?.result === result) state.poll = undefined;
             return response;
-          } catch (error) { if (dingPoll?.result === result) dingPoll = undefined; throw error; }
+          } catch (error) { if (state.poll?.result === result) state.poll = undefined; throw error; }
         }
         if (provider === "feishu") {
           const response = await options.memmyAgentAdminClient.pollFeishuLogin(normalizedPollToken);
@@ -367,12 +376,13 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
 
     async disconnect(provider) {
       try {
-        if (provider === "dingtalk") {
-          const epoch = ++dingEpoch; dingPoll = undefined; dingToken = undefined;
-          await dingLogin("cancel");
-          await queueDing(epoch, async () => {
-            await options.memmyConfigWriter.patchChannelConfig("dingtalk", { enabled: false });
-            await options.memmyAgentAdminClient.stopChannel("dingtalk");
+        if (provider === "dingtalk" || provider === "wecom") {
+          const state = registrations[provider];
+          const epoch = ++state.epoch; state.poll = undefined; state.token = undefined;
+          await botLogin(provider, "cancel");
+          await queueRegistration(provider, epoch, async () => {
+            await options.memmyConfigWriter.patchChannelConfig(provider, { enabled: false });
+            await options.memmyAgentAdminClient.stopChannel(provider);
             return parseConnectResponse(provider, "disabled");
           });
           toolConnectionAnalytics.trackConnection({ surface: "channel", toolkit: provider, event: "disconnected" });

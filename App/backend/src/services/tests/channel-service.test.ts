@@ -22,6 +22,7 @@ function createHarness() {
     })
   };
   const memmyAgentAdminClient: MemmyAgentAdminClient = {
+    wecomLogin: vi.fn(async (action) => action === "start" ? { status: "pendingQr", pollToken: "wecom-poll", qrCodeDataUrl: "data:image/png;base64,wecom" } : action === "poll" ? { status: "connected", credentials: { botId: "wecom-bot", secret: "private-secret" } } : { status: "expired" }),
     dingtalkLogin: vi.fn(async (action) => action === "start" ? { status: "pendingQr", pollToken: "ding-poll", qrCodeDataUrl: "data:image/png;base64,ding" } : action === "poll" ? { status: "connected", credentials: { clientId: "ding-app", clientSecret: "private-secret" } } : { status: "expired" }),
     dingtalkOffice: vi.fn(async () => ({ provider: "dingtalk", status: "ready", cliName: "dws" })),
     getChannelDefinitions: vi.fn(async () => ({ channels: [] })),
@@ -140,7 +141,7 @@ describe("channel service", () => {
   it("exposes, connects and disconnects WeCom through the local runtime", async () => {
     const { service, patchCalls, memmyAgentAdminClient } = createHarness();
     expect((await service.listDefinitions()).channels).toContainEqual(expect.objectContaining({
-      id: "wecom", runtimeChannel: "wecom", authKind: "form", enabled: true,
+      id: "wecom", runtimeChannel: "wecom", authKind: "qrCode", enabled: true,
       fields: [
         { key: "botId", label: "Bot ID", kind: "text", required: true },
         { key: "secret", label: "Secret", kind: "secret", required: true }
@@ -332,4 +333,36 @@ describe("DingTalk registration activation", () => {
     expect(memmyAgentAdminClient.dingtalkOffice).toHaveBeenCalledWith("start", { reauthorize: true });
     expect(patchCalls).toEqual([]);
   });
+});
+
+describe("WeCom registration activation", () => {
+  it("persists credentials once, hides secrets and coalesces repeated polls", async () => {
+    const { service, memmyAgentAdminClient, patchCalls } = createHarness();
+    expect(await service.connect("wecom", {})).toMatchObject({ status: "pendingQr", pollToken: "wecom-poll" });
+    const results = await Promise.all([service.pollConnect("wecom", "wecom-poll"), service.pollConnect("wecom", "wecom-poll")]);
+    expect(results).toEqual([{ status: "connected", connectionId: "channel-wecom-local" }, { status: "connected", connectionId: "channel-wecom-local" }]);
+    await service.pollConnect("wecom", "wecom-poll");
+    expect(patchCalls).toEqual([{ name: "wecom", patch: { enabled: true, botId: "wecom-bot", secret: "private-secret", allowFrom: ["*"] } }]);
+    expect(memmyAgentAdminClient.configureChannel).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(results)).not.toContain("private-secret");
+  });
+  it("does not activate a scan completed after disconnect", async () => {
+    const { service, memmyAgentAdminClient, patchCalls } = createHarness();
+    await service.connect("wecom", {});
+    let finish!: (value: any) => void;
+    vi.mocked(memmyAgentAdminClient.wecomLogin!).mockImplementation(async action => action === "poll" ? new Promise(resolve => { finish = resolve; }) : { status: "expired" });
+    const poll = service.pollConnect("wecom", "wecom-poll");
+    await service.disconnect("wecom");
+    finish({ status: "connected", credentials: { botId: "stale", secret: "stale-secret" } });
+    expect(await poll).toMatchObject({ status: "expired" });
+    expect(patchCalls).toEqual([{ name: "wecom", patch: { enabled: false } }]);
+    expect(memmyAgentAdminClient.configureChannel).not.toHaveBeenCalled();
+  });
+  it("rejects tokens from previous scans and requires complete manual credentials", async () => {
+    const { service, patchCalls } = createHarness();
+    expect(await service.pollConnect("wecom", "unknown")).toMatchObject({ status: "expired" });
+    await expect(service.connect("wecom", { botId: "partial" })).rejects.toThrow("secret");
+    expect(patchCalls).toEqual([]);
+  });
+
 });

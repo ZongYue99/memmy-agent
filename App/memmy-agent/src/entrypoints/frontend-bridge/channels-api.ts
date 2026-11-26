@@ -1,4 +1,5 @@
 import { OfficeIntegrationStartOptionsSchema } from "@memmy/local-api-contracts";
+import { WecomRegistration } from "../../integrations/channels/wecom-registration.js";
 import { DingtalkRegistration } from "../../integrations/channels/dingtalk-registration.js";
 import { officeRuntime, refreshOfficeInstructions } from "../../integrations/office/runtime.js";
 import { ChannelManager } from "../../integrations/channels/manager.js";
@@ -38,6 +39,7 @@ export interface ChannelAdminOptions {
 }
 
 export interface ChannelAdminApi {
+  wecomLogin(action: "start" | "poll" | "cancel", token?: string): Promise<Record<string, any>>;
   dingtalkLogin(action: "start" | "poll" | "cancel", token?: string): Promise<Record<string, any>>;
   dingtalkOffice(action: "state" | "start" | "cancel" | "disable", options?: unknown): Promise<import("@memmy/local-api-contracts").OfficeIntegrationState>;
   definitions(): { channels: ChannelDefinition[] };
@@ -88,7 +90,7 @@ const CHANNEL_DEFINITIONS: ChannelDefinition[] = [
     id: "wecom",
     runtimeChannel: "wecom",
     name: "WeCom",
-    authKind: "form",
+    authKind: "qrCode",
     enabled: true,
     capabilities: ["receiveText", "sendText", "receiveMedia", "sendMedia", "streaming"],
     fields: [
@@ -136,19 +138,30 @@ export function createChannelAdmin(
   manager: ChannelManager,
   options: ChannelAdminOptions = {},
 ): ChannelAdminApi {
-  const registration = new DingtalkRegistration(fetch, process.env.MEMMY_DINGTALK_REGISTRATION_SOURCE);
-  let registrationOwner: string | undefined;
+  const registrations = {
+    dingtalk: new DingtalkRegistration(fetch, process.env.MEMMY_DINGTALK_REGISTRATION_SOURCE),
+    wecom: new WecomRegistration(fetch),
+  };
+  const owners: Partial<Record<keyof typeof registrations, string>> = {};
   const accountId = () => String(loadConfig().app.userId || "local-user");
   const loadChannelSection = options.loadChannelSection ?? loadRuntimeChannelSection;
+  const login = async (provider: keyof typeof registrations, action: "start" | "poll" | "cancel", token?: string) => {
+    const registration = registrations[provider];
+    if (action === "cancel") { delete owners[provider]; registration.cancel(); return { status: "expired" as const }; }
+    const owner = accountId();
+    if (action === "start") owners[provider] = owner;
+    if (owners[provider] !== owner) { registration.cancel(); return { status: "expired" as const }; }
+    const result = action === "start" ? await registration.start() : await registration.poll(token ?? "");
+    return owners[provider] === owner && accountId() === owner ? result : { status: "expired" as const };
+  };
 
   return {
-    async dingtalkLogin(action, token) {
-      if (action === "cancel") { registrationOwner = undefined; registration.cancel(); return { status: "expired" }; }
-      const owner = accountId();
-      if (action === "start") registrationOwner = owner;
-      if (registrationOwner !== owner) { registration.cancel(); return { status: "expired" }; }
-      const result = action === "start" ? await registration.start() : await registration.poll(token ?? "");
-      return registrationOwner === owner && accountId() === owner ? result : { status: "expired" };
+    dingtalkLogin: (action, token) => login("dingtalk", action, token),
+    async wecomLogin(action, token) {
+      const result = await login("wecom", action, token);
+      const credentials = "credentials" in result ? result.credentials : undefined;
+      return { ...result, credentials: credentials && "botId" in credentials
+        ? { botId: credentials.botId, secret: credentials.botSecret } : undefined };
     },
     async dingtalkOffice(action, options) {
       const office = officeRuntime();
@@ -201,7 +214,9 @@ export function createChannelAdmin(
     },
 
     async stop(runtimeChannel) {
-      if (runtimeChannel === "dingtalk") registration.cancel();
+      if (runtimeChannel === "dingtalk" || runtimeChannel === "wecom") {
+        delete owners[runtimeChannel]; registrations[runtimeChannel].cancel();
+      }
       await manager.stopChannelByName(runtimeChannel);
       return { status: "disabled", running: false };
     },

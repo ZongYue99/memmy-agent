@@ -69,15 +69,12 @@ describe("ConnectChannelModal", () => {
     expect(html).not.toContain("Scan with WeChat");
   });
 
-  it("WeCom exposes Bot ID and a masked Secret with setup instructions", () => {
-    const channel = { ...baseChannel, slug: "wecom", name: "WeCom", authKind: "apiKey" as const };
-    const html = renderModal(channel);
-    expect(html).toContain("Bot ID");
-    expect(html).toContain("Secret");
-    expect(html).toContain('type="password"');
-    expect(html).toContain("https://open.work.weixin.qq.com/help2/pc/21657");
-    expect(html).not.toContain("disabled=\"\"");
-    expect(renderModal(channel, { language: "zh-CN" })).toContain("企业微信智能机器人");
+  it("WeCom defaults to QR registration with manual credentials as a fallback", () => {
+    const html = renderModal({ ...baseChannel, slug: "wecom", name: "WeCom", authKind: "qrCode" });
+    expect(html).toContain("Connect WeCom by QR");
+    expect(html).toContain("Already have a WeCom bot?");
+    expect(html).not.toContain('type="password"');
+    expect(html).not.toContain("CLI");
   });
 
   it("DingTalk defaults to MemMate's scan flow with manual setup and office opt-in", () => {

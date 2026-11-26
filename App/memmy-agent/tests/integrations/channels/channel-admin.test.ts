@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { MessageBus } from "../../../src/core/runtime-messages/index.js";
 import { createChannelAdmin } from "../../../src/entrypoints/frontend-bridge/channels-api.js";
+import { WecomRegistration } from "../../../src/integrations/channels/wecom-registration.js";
 import { BaseChannel } from "../../../src/integrations/channels/base.js";
 
 class FakeManager {
@@ -96,13 +97,28 @@ describe("channel admin API", () => {
     );
   });
 
+  it("maps scanned WeCom credentials to runtime config and cancels the registration on stop", async () => {
+    const start = vi.spyOn(WecomRegistration.prototype, "start").mockResolvedValue({
+      status: "connected", pollToken: "scan", qrCodeDataUrl: "data:image/png;base64,qr",
+      expiresAt: new Date().toISOString(), credentials: { botId: "bot", botSecret: "secret" },
+    });
+    const cancel = vi.spyOn(WecomRegistration.prototype, "cancel");
+    try {
+      const admin = createChannelAdmin(new FakeManager() as any);
+      expect(await admin.wecomLogin("start")).toMatchObject({ credentials: { botId: "bot", secret: "secret" } });
+      await admin.stop("wecom");
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(await admin.wecomLogin("poll", "scan")).toMatchObject({ status: "expired" });
+    } finally { start.mockRestore(); cancel.mockRestore(); }
+  });
+
   it("exposes WeCom configuration and includes its connection status", async () => {
     const manager = new FakeManager();
     const admin = createChannelAdmin(manager as any, {
       loadChannelSection: () => ({ enabled: true, botId: "bot-id", secret: "secret", running: true }),
     });
     expect(admin.definitions().channels).toContainEqual(expect.objectContaining({
-      id: "wecom", runtimeChannel: "wecom", authKind: "form", enabled: true,
+      id: "wecom", runtimeChannel: "wecom", authKind: "qrCode", enabled: true,
     }));
     await admin.configure("wecom");
     expect(admin.status().connections).toContainEqual(expect.objectContaining({

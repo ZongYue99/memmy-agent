@@ -10,34 +10,53 @@ import type { IntegrationConnection } from "../../integrations/connection-state.
 
 const channel: IntegrationMeta = {
   slug: "wecom", name: "WeCom", description: "WeCom", category: "Chat", permissionLabel: "Messages",
-  authKind: "apiKey", surface: "channel", identity: "channel:wecom", isChannel: true,
+  authKind: "qrCode", surface: "channel", identity: "channel:wecom", isChannel: true,
 };
 let root: Root;
 let client: ChannelsClient;
 const onChanged = vi.fn();
+const onClose = vi.fn();
+const pending = { status: "pendingQr" as const, connectionId: "channel-wecom-local", pollToken: "scan-1", qrCodeDataUrl: "data:image/png;base64,qr" };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
   root = createRoot(document.createElement("div"));
-  onChanged.mockClear();
+  onChanged.mockClear(); onClose.mockClear();
   client = {
     listDefinitions: vi.fn(async () => ({ channels: [] })), listConnections: vi.fn(async () => ({ connections: [] })),
-    connect: vi.fn(async () => ({ status: "starting", connectionId: "channel-wecom-local" })),
+    connect: vi.fn(async () => pending),
     pollConnect: vi.fn(async () => ({ status: "connected", connectionId: "channel-wecom-local" })),
     disconnect: vi.fn(async () => undefined), reportConnectionEvent: vi.fn(async () => undefined),
   };
 });
-afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ""; vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ""; vi.useRealTimers(); vi.unstubAllGlobals(); });
 async function render(connection?: IntegrationConnection) {
-  await act(async () => root.render(<I18nProvider language="en-US"><ConnectChannelModal open channel={channel} client={client} connection={connection} onClose={vi.fn()} onChanged={onChanged} /></I18nProvider>));
+  await act(async () => root.render(<I18nProvider language="en-US"><ConnectChannelModal open channel={channel} client={client} connection={connection} onClose={onClose} onChanged={onChanged} /></I18nProvider>));
 }
 async function click(label: string) {
   const button = [...document.querySelectorAll("button")].find(button => button.textContent?.includes(label));
   expect(button).toBeDefined();
   await act(async () => button!.click());
 }
-it("submits trimmed credentials, follows authentication refresh and disconnects without QR login", async () => {
+it("automatically displays a QR and polls to a connected bot without office setup", async () => {
   await render();
-  expect(client.connect).not.toHaveBeenCalled();
+  expect(client.connect).toHaveBeenCalledExactlyOnceWith("wecom", undefined);
+  expect(document.querySelector('img[src="data:image/png;base64,qr"]')).not.toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(client.pollConnect).toHaveBeenCalledExactlyOnceWith("wecom", "scan-1");
+  expect(document.body.textContent).toContain("Manage WeCom");
+  expect(document.body.textContent).not.toContain("CLI");
+  await act(async () => vi.advanceTimersByTimeAsync(6000));
+  expect(client.pollConnect).toHaveBeenCalledOnce();
+});
+it("cancels a delayed QR, submits manual credentials and follows authentication refresh", async () => {
+  let finish!: (value: typeof pending) => void;
+  vi.mocked(client.connect).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render();
+  await click("Already have a WeCom bot?");
+  expect(client.disconnect).toHaveBeenCalledExactlyOnceWith("wecom");
+  await act(async () => finish(pending));
+  expect(document.querySelector('img[src="data:image/png;base64,qr"]')).toBeNull();
   const inputs = document.querySelectorAll("input");
   expect(inputs).toHaveLength(2);
   expect(inputs[1]!.type).toBe("password");
@@ -47,21 +66,46 @@ it("submits trimmed credentials, follows authentication refresh and disconnects 
       input.dispatchEvent(new Event("input", { bubbles: true }));
     }
   });
+  vi.mocked(client.connect).mockResolvedValueOnce({ status: "starting", connectionId: pending.connectionId });
   await click("Connect WeCom");
-  expect(client.connect).toHaveBeenCalledExactlyOnceWith("wecom", { botId: "bot", secret: "secret" });
-  expect(onChanged).toHaveBeenCalledOnce();
+  expect(client.connect).toHaveBeenLastCalledWith("wecom", { botId: "bot", secret: "secret" });
   expect(client.pollConnect).not.toHaveBeenCalled();
-  await render({ id: "channel-wecom-local", toolkit: "wecom", status: "connected" });
+  await render({ id: pending.connectionId, toolkit: "wecom", status: "connected" });
   expect(document.body.textContent).toContain("Manage WeCom");
-  expect(document.body.textContent).not.toContain("secret");
   await click("Disconnect");
-  expect(client.disconnect).toHaveBeenCalledExactlyOnceWith("wecom");
+  expect(client.disconnect).toHaveBeenCalledTimes(2);
+  expect(client.connect).toHaveBeenCalledTimes(2);
+});
+it("requires complete manual credentials and offers fallback when QR generation fails", async () => {
+  vi.mocked(client.connect).mockRejectedValueOnce(new Error("QR unavailable"));
+  await render();
+  expect(document.body.textContent).toContain("QR unavailable");
+  await click("Already have a WeCom bot?");
+  await click("Connect WeCom");
   expect(client.connect).toHaveBeenCalledOnce();
 });
-it("does not submit missing credentials and displays the connection failure", async () => {
+it("cancels when closed and ignores a late poll result", async () => {
+  let finish!: (value: { status: "connected" }) => void;
+  vi.mocked(client.pollConnect).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await render();
-  await click("Connect WeCom");
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  await act(async () => (document.querySelector('[aria-label="Close"]') as HTMLButtonElement).click());
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(client.disconnect).toHaveBeenCalledExactlyOnceWith("wecom");
+  await act(async () => finish({ status: "connected" }));
+  expect(onChanged).not.toHaveBeenCalled();
+});
+it("renews an expired QR", async () => {
+  vi.mocked(client.pollConnect).mockResolvedValueOnce({ status: "expired" });
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(document.body.textContent).toMatch(/expired/i);
+  await click("Request new authorization");
+  expect(client.connect).toHaveBeenCalledTimes(2);
+});
+it("does not register or reconnect when managing an existing bot", async () => {
+  await render({ id: pending.connectionId, toolkit: "wecom", status: "connected" });
   expect(client.connect).not.toHaveBeenCalled();
-  await render({ id: "channel-wecom-local", toolkit: "wecom", status: "error", lastError: "Bot authentication failed" });
-  expect(document.body.textContent).toContain("Bot authentication failed");
+  await click("Disconnect");
+  expect(client.connect).not.toHaveBeenCalled();
 });

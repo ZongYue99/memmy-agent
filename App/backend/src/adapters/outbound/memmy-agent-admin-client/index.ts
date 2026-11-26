@@ -6,6 +6,10 @@ import type {
 } from "@memmy/local-api-contracts";
 
 export interface MemmyAgentAdminClient {
+  wecomLogin?(action: "start" | "poll" | "cancel", pollToken?: string): Promise<{
+    status: ChannelStatus; qrCodeDataUrl?: string; pollToken?: string; expiresAt?: string;
+    credentials?: { botId: string; secret: string };
+  }>;
   dingtalkLogin?(action: "start" | "poll" | "cancel", pollToken?: string): Promise<{
     status: ChannelStatus; qrCodeDataUrl?: string; pollToken?: string; expiresAt?: string;
     credentials?: { clientId: string; clientSecret: string };
