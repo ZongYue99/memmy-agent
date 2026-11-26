@@ -318,6 +318,7 @@ export class ChannelManager {
 
     this.channels[normalized] = channel;
     await channel.start();
+    this.ensureOutboundDispatchStarted();
     return { enabled: true, running: channel.isRunning };
   }
 
@@ -458,9 +459,11 @@ export class ChannelManager {
       const next = this.bus.outbound.getNowait();
       if (!next) break;
       const sameTarget = `${next.channel}\0${next.chatId}` === targetKey;
+      const sameStream = next.metadata?.streamId === firstMsg.metadata?.streamId
+        && next.metadata?.wecomReqId === firstMsg.metadata?.wecomReqId;
       const isDelta = Boolean(next.metadata?.streamDelta);
       const isEnd = Boolean(next.metadata?.streamEnd);
-      if (sameTarget && isDelta && !finalMetadata.streamEnd) {
+      if (sameTarget && sameStream && isDelta && !finalMetadata.streamEnd) {
         combined += next.content;
         if (isEnd) {
           finalMetadata.streamEnd = true;
