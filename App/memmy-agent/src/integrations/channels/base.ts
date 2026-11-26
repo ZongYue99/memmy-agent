@@ -46,6 +46,7 @@ export class BaseChannel {
   running = false;
   /** Most recent user-actionable error, mainly insufficient permissions, exposed to the frontend across channels. */
   lastError: string | null = null;
+  routeInbound: ((message: InboundMessage) => Promise<InboundMessage | null>) | null = null;
 
   constructor(nameOrConfig: string | any = {}, configOrBus: any = {}, maybeBus?: MessageBus) {
     if (typeof nameOrConfig === "string") {
@@ -189,20 +190,24 @@ export class BaseChannel {
       return;
     }
     const meta = this.supportsStreaming ? { ...optionMetadata, wantsStream: true } : optionMetadata;
-    await this.bus.publishInbound(
-      new InboundMessage({
-        channel: this.name,
-        senderId: sender,
-        chatId: chat,
-        content: optionContent,
-        media: optionMedia,
-        metadata: meta,
-        sessionKeyOverride: optionSessionKey ?? undefined,
-        turnAdmission,
-        expectedTurnId,
-        turnSource,
-      }),
-    );
+    const message = new InboundMessage({
+      channel: this.name,
+      senderId: sender,
+      chatId: chat,
+      content: optionContent,
+      media: optionMedia,
+      metadata: meta,
+      sessionKeyOverride: optionSessionKey ?? undefined,
+      turnAdmission,
+      expectedTurnId,
+      turnSource,
+    });
+    await this.publishInbound(message);
+  }
+
+  protected async publishInbound(message: InboundMessage): Promise<void> {
+    const routed = this.routeInbound ? await this.routeInbound(message) : message;
+    if (routed) await this.bus.publishInbound(routed);
   }
 
   /**

@@ -11,6 +11,9 @@ import type {
 import { consumeRestartNoticeFromEnv, formatRestartCompletedMessage } from "../../utils/restart.js";
 import { BaseChannel } from "./base.js";
 import { PendingImReplies } from "./memmate-delivery/pending-im-replies.js";
+import { ImSessionRouter } from "./memmate-delivery/im-session-router.js";
+import type { Session } from "../../core/session/manager.js";
+import { isGuiImChannel } from "../../entrypoints/frontend-bridge/gui-session-projection.js";
 import { discoverChannelNames, discoverEnabled, normalizeChannelName } from "./registry.js";
 
 const SEND_RETRY_DELAYS = [1, 2, 4];
@@ -50,6 +53,8 @@ function defaultWebuiDist(): string | null {
 
 export class ChannelManager {
   private readonly pendingImReplies = new PendingImReplies();
+  private imSessionRouter?: ImSessionRouter;
+  private readonly createImSession?: (key: string) => Promise<Session>;
   config: any;
   bus: MessageBus;
   channels: Record<string, BaseChannel> = {};
@@ -80,6 +85,7 @@ export class ChannelManager {
     bus?: MessageBus,
     options: {
       sessionManager?: any;
+      createImSession?: (key: string) => Promise<Session>;
       webuiRuntimeModelName?: (() => string | null) | null;
       webuiRuntimeToolNames?: (() => string[]) | null;
       webuiRuntimeReady?: (() => boolean) | null;
@@ -108,6 +114,7 @@ export class ChannelManager {
       this.bus = bus ?? new MessageBus();
     }
     this.sessionManager = options.sessionManager ?? null;
+    this.createImSession = options.createImSession;
     this.webuiRuntimeModelName = options.webuiRuntimeModelName ?? null;
     this.webuiRuntimeToolNames = options.webuiRuntimeToolNames ?? null;
     this.webuiRuntimeReady = options.webuiRuntimeReady ?? null;
@@ -129,7 +136,24 @@ export class ChannelManager {
   }
 
   register(channel: BaseChannel): void {
+    this.bindImSessionRouter(channel);
     this.channels[channel.name] = channel;
+  }
+
+  private bindImSessionRouter(channel: BaseChannel): void {
+    if (!this.sessionManager || !isGuiImChannel(channel.name)) return;
+    const router = this.imSessionRouter ??= new ImSessionRouter(this.sessionManager, undefined, this.createImSession);
+    channel.routeInbound = async message => {
+      try {
+        return await router.route(message, async confirmation => {
+          try { await channel.send(confirmation); }
+          catch (error) { channel.lastError = error instanceof Error ? error.message : String(error); }
+        });
+      } catch (error) {
+        channel.lastError = error instanceof Error ? error.message : String(error);
+        throw error;
+      }
+    };
   }
 
   getChannel(name: string): BaseChannel | null {
@@ -239,6 +263,7 @@ export class ChannelManager {
       "showReasoning",
       channels.showReasoning ?? true,
     );
+    this.bindImSessionRouter(channel);
     return channel;
   }
 

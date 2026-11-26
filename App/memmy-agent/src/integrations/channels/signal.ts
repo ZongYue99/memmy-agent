@@ -276,7 +276,7 @@ export class SignalChannel extends BaseChannel {
             sessionKey,
           };
     const messageMetadata = this.supportsStreaming ? { ...(options.metadata ?? {}), wantsStream: true } : (options.metadata ?? {});
-    await this.bus.publishInbound(
+    await this.publishInbound(
       new InboundMessage({
         channel: this.name,
         senderId: String(options.senderId ?? ""),

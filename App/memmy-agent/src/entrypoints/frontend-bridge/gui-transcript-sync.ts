@@ -77,7 +77,10 @@ export class GuiTranscriptMirror {
       if (session.metadata?.webui !== true) return null;
       return readWebuiSessionBinding(session);
     }
-    if (sessionKey !== `${message.channel}:${message.chatId}`) return null;
+    const route = session.metadata.imRoute;
+    const routedImSession = sessionKey === message.sessionKey
+      && route?.channel === message.channel && route?.chatId === message.chatId;
+    if (sessionKey !== `${message.channel}:${message.chatId}` && !routedImSession) return null;
     const expected: WebuiSessionBinding = { projectId: null, cwd: this.workspace };
     if (session.metadata?.webui === true) {
       const binding = readWebuiSessionBinding(session);

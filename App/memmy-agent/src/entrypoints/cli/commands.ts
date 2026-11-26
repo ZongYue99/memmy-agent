@@ -1182,6 +1182,7 @@ export async function gateway({
   };
   const manager = new ChannelManager(loaded, bus, {
     sessionManager: loop.sessions,
+    createImSession: key => loop.getOrCreateSession(key),
     workspacePath,
     webuiRuntimeModelName: () => {
       try {
