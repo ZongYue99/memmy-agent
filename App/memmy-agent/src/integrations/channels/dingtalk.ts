@@ -5,7 +5,11 @@ import type { OutboundMessage, MessageBus } from "../../core/runtime-messages/in
 import { getMediaDir } from "../../config/paths.js";
 import { BaseChannel } from "./base.js";
 import { DingTalkConnector, type ImInboundMessage } from "./memmate/dingtalk-connector.js";
-import { guardedMessageFetch, withMessageDelivery } from "./memmate/desktop-message-tool-transport.js";
+import {
+  checkMessageDelivery,
+  guardedMessageFetch,
+  withMessageDelivery,
+} from "./memmate/desktop-message-tool-transport.js";
 import type { InboundMedia } from "./memmate/im-inbound-media.js";
 
 /** DingTalk permission-error keywords for both API shapes: code/message and errcode/errmsg. */
@@ -41,7 +45,9 @@ export class DingtalkConfig {
   clientId = "";
   clientSecret = "";
   allowFrom: string[] = [];
-  constructor(init: Partial<DingtalkConfig> = {}) { Object.assign(this, init); }
+  constructor(init: Partial<DingtalkConfig> = {}) {
+    Object.assign(this, init);
+  }
 }
 
 /** Memmy bus/lifecycle adapter; the DingTalk protocol is copied from MemMate. */
@@ -51,20 +57,39 @@ export class DingtalkChannel extends BaseChannel {
   declare config: DingtalkConfig;
   private connector?: DingTalkConnector;
   private lifecycle = new AbortController();
+  private seen = new Set<string>();
 
-  static override defaultConfig(): Record<string, any> { return new DingtalkConfig(); }
+  static override defaultConfig(): Record<string, any> {
+    return new DingtalkConfig();
+  }
   constructor(config: Partial<DingtalkConfig> = {}, bus?: MessageBus) {
     super("dingtalk", new DingtalkConfig(config), bus);
   }
   override async start(): Promise<void> {
-    if (!this.config.clientId || !this.config.clientSecret) throw new Error("DingTalk credentials are required");
+    if (!this.config.clientId || !this.config.clientSecret)
+      throw new Error("DingTalk credentials are required");
     this.lifecycle = new AbortController();
+    this.seen.clear();
     const lifecycle = this.lifecycle;
-    const connector = new DingTalkConnector(this.config, (message, download) =>
-      withMessageDelivery({ signal: lifecycle.signal, assertCurrent: () => lifecycle.signal.throwIfAborted() }, () => this.receive(message, download)), guardedMessageFetch(fetch, true));
+    const connector = new DingTalkConnector(
+      this.config,
+      (message, download) =>
+        withMessageDelivery(
+          { signal: lifecycle.signal, assertCurrent: () => lifecycle.signal.throwIfAborted() },
+          () => this.receive(message, download),
+        ),
+      guardedMessageFetch(fetch, true),
+    );
     this.connector = connector;
-    try { await connector.start(); lifecycle.signal.throwIfAborted(); this.running = connector.running; }
-    catch (error) { await connector.stop(); if (this.connector === connector) this.connector = undefined; throw error; }
+    try {
+      await connector.start();
+      lifecycle.signal.throwIfAborted();
+      this.running = connector.running;
+    } catch (error) {
+      await connector.stop();
+      if (this.connector === connector) this.connector = undefined;
+      throw error;
+    }
   }
   override async stop(): Promise<void> {
     this.running = false;
@@ -73,27 +98,71 @@ export class DingtalkChannel extends BaseChannel {
     this.connector = undefined;
     await connector?.stop();
   }
-  override permissionErrorHint(error: unknown): string | null { return dingtalkPermissionHint(error); }
+  override permissionErrorHint(error: unknown): string | null {
+    return dingtalkPermissionHint(error);
+  }
   override async send(message: OutboundMessage): Promise<void> {
     const connector = this.connector;
     if (!connector) throw new Error("DingTalk is not connected");
-    await withMessageDelivery({ signal: this.lifecycle.signal, assertCurrent: () => {
-      if (this.connector !== connector) throw new Error("DingTalk connection changed");
-    } }, () => connector.send({ provider: "dingtalk", chatId: message.chatId, text: message.content,
-      metadata: message.metadata, media: message.media.map(url => ({ url })) }));
+    await withMessageDelivery(
+      {
+        signal: this.lifecycle.signal,
+        assertCurrent: () => {
+          if (this.connector !== connector) throw new Error("DingTalk connection changed");
+        },
+      },
+      () =>
+        connector.send({
+          provider: "dingtalk",
+          chatId: message.chatId,
+          text: message.content,
+          metadata: message.metadata,
+          media: message.media.map((url) => ({ url })),
+        }),
+    );
   }
-  private async receive(message: ImInboundMessage, download?: () => Promise<InboundMedia[]>): Promise<void> {
+  private async receive(
+    message: ImInboundMessage,
+    download?: () => Promise<InboundMedia[]>,
+  ): Promise<void> {
     // Apply Memmy's sender policy before fetching attachments or exposing them to the agent.
     if (!this.isAllowed(message.senderId ?? "")) return;
-    const media: string[] = [];
-    for (const item of await download?.() ?? []) {
-      const filename = path.basename(item.name ?? "attachment").replace(/[\\/\0\r\n]/g, "_");
-      const dest = path.join(getMediaDir("dingtalk"), `${randomUUID()}-${filename}`);
-      await fs.writeFile(dest, Buffer.from(item.url.slice(item.url.indexOf(",") + 1), "base64"), { mode: 0o600 });
-      media.push(dest);
+    const messageKey = message.messageId ? `${message.chatId}:${message.messageId}` : undefined;
+    if (messageKey && this.seen.has(messageKey)) return;
+    if (messageKey) {
+      this.seen.add(messageKey);
+      while (this.seen.size > 1000) this.seen.delete(this.seen.values().next().value!);
     }
-    await this.handleMessage({ senderId: message.senderId, chatId: message.chatId, content: message.text, media,
-      metadata: { ...message.metadata, senderName: message.senderName, message_id: message.messageId, threadKey: message.threadKey, platform: "dingtalk" },
-      isDm: !message.chatId.startsWith("group:") });
+    const media: string[] = [];
+    try {
+      for (const item of (await download?.()) ?? []) {
+        const filename = path.basename(item.name ?? "attachment").replace(/[\\/\0\r\n]/g, "_");
+        const dest = path.join(getMediaDir("dingtalk"), `${randomUUID()}-${filename}`);
+        await fs.writeFile(dest, Buffer.from(item.url.slice(item.url.indexOf(",") + 1), "base64"), {
+          mode: 0o600,
+        });
+        media.push(dest);
+      }
+    } catch {
+      checkMessageDelivery();
+      message.text = [message.text, "[Attachment could not be read. Send the attachment again.]"]
+        .filter(Boolean)
+        .join("\n");
+    }
+    checkMessageDelivery();
+    await this.handleMessage({
+      senderId: message.senderId,
+      chatId: message.chatId,
+      content: message.text,
+      media,
+      metadata: {
+        ...message.metadata,
+        senderName: message.senderName,
+        message_id: message.messageId,
+        threadKey: message.threadKey,
+        platform: "dingtalk",
+      },
+      isDm: !message.chatId.startsWith("group:"),
+    });
   }
 }

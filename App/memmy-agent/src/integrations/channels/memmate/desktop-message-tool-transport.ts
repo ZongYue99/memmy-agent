@@ -3,7 +3,6 @@ import { request as httpsRequest } from 'node:https';
 import { Readable } from 'node:stream';
 import { zipSingleFile } from './desktop-message-tool-format.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
