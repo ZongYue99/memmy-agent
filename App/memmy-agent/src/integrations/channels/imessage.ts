@@ -29,15 +29,13 @@ export class IMessageConfig {
 }
 
 /** Definition for send script. */
-export const SEND_SCRIPT = [
-  "on run {targetHandle, messageText}",
-  '  tell application "Messages"',
-  "    set targetService to 1st account whose service type = iMessage",
-  "    set targetBuddy to participant targetHandle of targetService",
-  "    send messageText to targetBuddy",
-  "  end tell",
-  "end run",
-].join("\n");
+export const SEND_SCRIPT = `on run argv
+tell application "Messages"
+set s to 1st service whose service type is iMessage
+set b to buddy (item 1 of argv) of s
+send (item 2 of argv) to b
+end tell
+end run`;
 
 export class IMessageChannel extends BaseChannel {
   override name = "imessage";
@@ -123,6 +121,7 @@ export class IMessageChannel extends BaseChannel {
   }
 
   async send(msg: OutboundMessage): Promise<void> {
+    if (msg.media?.length) throw Error("iMessage does not support file delivery in this connector");
     const handle = String(msg.chatId ?? "");
     if (!handle || !msg.content) return;
     try {

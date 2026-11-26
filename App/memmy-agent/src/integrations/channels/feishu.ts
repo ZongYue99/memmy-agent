@@ -1,3 +1,6 @@
+import { FeishuDelivery } from "./memmate-delivery/provider-delivery.js";
+import { RuntimeStreamDelivery } from "./memmate-delivery/runtime-adapter.js";
+import { guardedMessageFetch } from "./memmate-delivery/desktop-message-tool-transport.js";
 import fs from "node:fs";
 import path from "node:path";
 import { BaseChannel } from "./base.js";
@@ -195,6 +198,21 @@ export class FeishuConfig {
 }
 
 export class FeishuChannel extends BaseChannel {
+  private delivery?: RuntimeStreamDelivery;
+  override deliveryRetryMessage(message: OutboundMessage): OutboundMessage {
+    return this.delivery?.retryMessage(message) ?? message;
+  }
+  private outboundDelivery(): RuntimeStreamDelivery {
+    if (!this.delivery) {
+      const assertCurrent = () => { if (!this.running || this.delivery !== delivery) throw Error("Feishu is not connected"); };
+      const report = (error: unknown) => { this.lastError = error instanceof Error ? error.message : String(error); };
+      const connector = new FeishuDelivery(this.config, guardedMessageFetch(fetch, true), () => this.running, report, this.client);
+      const delivery = new RuntimeStreamDelivery(connector, assertCurrent, report);
+      this.delivery = delivery;
+    }
+    return this.delivery;
+  }
+
   static REPLY_CONTEXT_MAX_LEN = 200;
   static STREAM_EDIT_INTERVAL = 0.5;
   override config: FeishuConfig;
@@ -513,6 +531,7 @@ export class FeishuChannel extends BaseChannel {
     return client;
   }
   override async stop(): Promise<void> {
+    this.delivery?.stop(); this.delivery = undefined;
     this.running = false;
     if (typeof this.wsClient?.close === "function") await this.wsClient.close();
     this.wsClient = null;
@@ -837,140 +856,25 @@ export class FeishuChannel extends BaseChannel {
       return false;
     }
   }
-  override async sendDelta(
-    chatId: string,
-    delta: string,
-    metadata: Record<string, any> = {},
-  ): Promise<void> {
-    if (!this.client) return;
-    const key = FeishuChannel.streamKey(chatId, metadata);
-    const ridType = chatId.startsWith("oc_") ? "chat_id" : "open_id";
-    if (metadata.streamEnd) {
-      if (delta) (this.streamBuffers[key] ??= new FeishuStreamBuffer()).text += delta;
-      if (metadata.message_id && !metadata.resuming) {
-        const reactionId = this.reactionIds[metadata.message_id];
-        if (reactionId) await this.removeReaction(metadata.message_id, reactionId);
-        delete this.reactionIds[metadata.message_id];
-        if (this.config.doneEmoji)
-          await this.addReaction(metadata.message_id, this.config.doneEmoji);
-      }
-      const buf = this.streamBuffers[key];
-      delete this.streamBuffers[key];
-      if (!buf?.text) return;
-      const cardId = buf.cardId;
-      if (cardId && this.streamUpdateTextSync(cardId, buf.text, ++buf.sequence)) {
-        this.closeStreamingModeSync(cardId, ++buf.sequence);
-        return;
-      }
-      for (const chunk of FeishuChannel.splitElementsByTableLimit(
-        this.buildCardElements(buf.text),
-      )) {
-        const card = JSON.stringify({ config: { wide_screen_mode: true }, elements: chunk });
-        const target = this.threadReplyTarget(metadata);
-        if (target)
-          this.replyMessageSync(target, "interactive", card, {
-            replyInThread: this.shouldUseReplyInThread(metadata),
-          });
-        else this.sendMessageSync(ridType, chatId, "interactive", card);
-      }
-      return;
+  override async sendDelta(chatId: string, delta: string, metadata: Record<string, any> = {}): Promise<void> {
+    if (metadata.streamEnd && metadata.message_id && !metadata.resuming) {
+      const reactionId = this.reactionIds[metadata.message_id];
+      if (reactionId) await this.removeReaction(metadata.message_id, reactionId);
+      delete this.reactionIds[metadata.message_id];
+      if (this.config.doneEmoji) await this.addReaction(metadata.message_id, this.config.doneEmoji);
     }
-    const buf = (this.streamBuffers[key] ??= new FeishuStreamBuffer());
-    buf.text += delta;
-    if (!buf.text.trim()) return;
-    const now = monotonicSeconds();
-    const cardId = buf.cardId;
-    if (!cardId && !buf.cardCreateFailed && this.client?.cardkit) {
-      const target = this.threadReplyTarget(metadata);
-      const cardId = this.createStreamingCardSync(ridType, chatId, target, {
-        replyInThread: this.shouldUseReplyInThread(metadata),
-      });
-      if (cardId) {
-        buf.cardId = cardId;
-        buf.sequence = 1;
-        this.streamUpdateTextSync(cardId, buf.text, 1);
-        buf.lastEdit = now;
-      } else {
-        // Card creation failed, such as missing cardkit permission; do not retry this stream, and send one plain-text/1.0-card fallback at the end.
-        buf.cardCreateFailed = true;
-      }
-    } else if (cardId && now - buf.lastEdit >= FeishuChannel.STREAM_EDIT_INTERVAL) {
-      buf.sequence += 1;
-      this.streamUpdateTextSync(cardId, buf.text, buf.sequence);
-      buf.lastEdit = now;
-    }
+    await this.outboundDelivery().delta(new OutboundMessage({ channel: this.name, chatId, content: delta, metadata }));
   }
   override async send(msg: OutboundMessage): Promise<void> {
-    if (!this.client) return;
-    const receiveIdType = msg.chatId.startsWith("oc_") ? "chat_id" : "open_id";
-    const replyTarget =
-      this.config.replyToMessage && !msg.metadata?.agentProgress
-        ? msg.metadata?.message_id
-        : this.threadReplyTarget(msg.metadata ?? {});
-    let firstSend = true;
-    const doSend = (msgType: string, content: string): void => {
-      if (replyTarget && (firstSend || msg.metadata?.thread_id)) {
-        firstSend = false;
-        if (
-          this.replyMessageSync(replyTarget, msgType, content, {
-            replyInThread: this.shouldUseReplyInThread(msg.metadata ?? {}),
-          })
-        )
-          return;
-      }
-      this.sendMessageSync(receiveIdType, msg.chatId, msgType, content);
-    };
     if (msg.metadata?.toolHint) {
-      const hint = this.formatToolHintDelta((msg.content ?? "").trim());
-      if (!hint) return;
-      const buf = this.streamBuffers[FeishuChannel.streamKey(msg.chatId, msg.metadata)];
-      if (buf && buf.cardId) {
-        await this.sendDelta(msg.chatId, `\n\n${hint}\n\n`);
-        return;
-      }
-      const card = JSON.stringify({
-        config: { wide_screen_mode: true },
-        elements: [{ tag: "markdown", content: hint }],
-      });
-      const target = this.threadReplyTarget(msg.metadata ?? {});
-      if (target)
-        this.replyMessageSync(target, "interactive", card, {
-          replyInThread: this.shouldUseReplyInThread(msg.metadata ?? {}),
-        });
-      else this.sendMessageSync(receiveIdType, msg.chatId, "interactive", card);
-      return;
+      const content = this.formatToolHintDelta(msg.content.trim());
+      if (!content) return;
+      msg = new OutboundMessage({ ...msg, text: content, content });
     }
-    for (const filePath of msg.media ?? []) {
-      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) continue;
-      const ext = path.extname(filePath).toLowerCase();
-      if (FEISHU_IMAGE_EXTS.has(ext)) {
-        const key = await this.uploadImage(filePath);
-        if (key) doSend("image", JSON.stringify({ image_key: key }));
-      } else {
-        const key = await this.uploadFile(filePath);
-        if (!key) continue;
-        const msgType = FEISHU_AUDIO_EXTS.has(ext)
-          ? "audio"
-          : FEISHU_VIDEO_EXTS.has(ext)
-            ? "media"
-            : "file";
-        doSend(msgType, JSON.stringify({ file_key: key }));
-      }
-    }
-    if (!msg.content?.trim()) return;
-    const fmt = FeishuChannel.detectMessageFormat(msg.content);
-    if (fmt === "text") doSend("text", JSON.stringify({ text: msg.content.trim() }));
-    else if (fmt === "post") doSend("post", FeishuChannel.markdownToPost(msg.content));
-    else {
-      for (const chunk of FeishuChannel.splitElementsByTableLimit(
-        this.buildCardElements(msg.content),
-      )) {
-        doSend(
-          "interactive",
-          JSON.stringify({ config: { wide_screen_mode: true }, elements: chunk }),
-        );
-      }
-    }
+    const replyTarget = this.config.replyToMessage && !msg.metadata?.agentProgress
+      ? msg.metadata?.message_id : this.threadReplyTarget(msg.metadata ?? {});
+    await this.outboundDelivery().send(new OutboundMessage({ ...msg, replyTo: replyTarget,
+      metadata: { ...msg.metadata, message_id: replyTarget } }));
   }
   async onMessage(data: any): Promise<void> {
     const event = data?.event ?? data;

@@ -10,9 +10,11 @@ import type {
 } from "../../core/agent-runtime/loop.js";
 import { consumeRestartNoticeFromEnv, formatRestartCompletedMessage } from "../../utils/restart.js";
 import { BaseChannel } from "./base.js";
+import { PendingImReplies } from "./memmate-delivery/pending-im-replies.js";
 import { discoverChannelNames, discoverEnabled, normalizeChannelName } from "./registry.js";
 
 const SEND_RETRY_DELAYS = [1, 2, 4];
+const MEMMATE_CHANNELS = new Set(["telegram", "discord", "feishu", "dingtalk", "wecom", "weixin", "imessage"]);
 function defaultConfig(): any {
   return {
     channels: {
@@ -47,6 +49,7 @@ function defaultWebuiDist(): string | null {
 }
 
 export class ChannelManager {
+  private readonly pendingImReplies = new PendingImReplies();
   config: any;
   bus: MessageBus;
   channels: Record<string, BaseChannel> = {};
@@ -403,7 +406,9 @@ export class ChannelManager {
 
   async dispatch(message: OutboundMessage): Promise<void> {
     const channel = this.channels[message.channel];
-    if (channel) await this.sendWithRetry(channel, message);
+    if (!channel) throw new Error(`Channel ${message.channel} is not available`);
+    if (MEMMATE_CHANNELS.has(message.channel)) await ChannelManager.sendOnce(channel, message);
+    else await this.sendWithRetry(channel, message);
   }
 
   shouldSendProgress(
@@ -496,6 +501,26 @@ export class ChannelManager {
   }
 
   async sendWithRetry(channel: BaseChannel, msg: OutboundMessage): Promise<void> {
+    if (MEMMATE_CHANNELS.has(msg.channel)) {
+      // One attempt per runtime update, as in MemMate's snapshot router. WeCom owns its receipts.
+      try {
+        await ChannelManager.sendOnce(channel, msg);
+      }
+      catch (error) {
+        if (error instanceof Error && (error.name === "AbortError" || error.name === "CancelledError")) throw error;
+        channel.lastError = error instanceof Error ? error.message : String(error);
+        if (msg.channel !== "wecom") {
+          try { this.pendingImReplies.remember(channel.deliveryRetryMessage(msg), channel.config); }
+          catch (storageError) { channel.lastError += `; pending reply storage failed: ${String(storageError)}`; }
+        }
+        return;
+      }
+      if (msg.channel !== "wecom") {
+        try { this.pendingImReplies.forget(PendingImReplies.key(msg)); channel.lastError = null; }
+        catch (error) { channel.lastError = `Pending reply receipt could not be saved: ${String(error)}`; }
+      }
+      return;
+    }
     const maxAttempts = Math.max(Number(this.config?.channels?.sendMaxRetries ?? 3), 1);
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
@@ -510,10 +535,39 @@ export class ChannelManager {
     }
   }
 
+  private async retryPendingReplies(): Promise<void> {
+    if (!Object.values(this.channels).some(channel => channel.isRunning && MEMMATE_CHANNELS.has(channel.name) && channel.name !== "wecom")) return;
+    let entries;
+    try { entries = this.pendingImReplies.list(); }
+    catch (error) {
+      for (const channel of Object.values(this.channels)) if (MEMMATE_CHANNELS.has(channel.name)) {
+        channel.lastError = `Pending reply storage could not be read: ${String(error)}`;
+      }
+      return;
+    }
+    for (const entry of entries) {
+      const channel = this.channels[entry.message.channel];
+      if (!channel?.isRunning) continue;
+      try {
+        if (entry.identity !== PendingImReplies.identity(channel.config)) {
+          this.pendingImReplies.forget(entry.key);
+          continue;
+        }
+        await ChannelManager.sendOnce(channel, new OutboundMessage(entry.message));
+        this.pendingImReplies.forget(entry.key);
+        channel.lastError = null;
+      } catch (error) {
+        channel.lastError = error instanceof Error ? error.message : String(error);
+      }
+    }
+  }
+
   async dispatchOutbound(): Promise<void> {
     const pending: OutboundMessage[] = [];
+    await this.retryPendingReplies();
     while (true) {
       let msg = pending.length ? pending.shift()! : await this.bus.consumeOutbound();
+      await this.retryPendingReplies();
       if (msg.metadata?.reasoningDelta || msg.metadata?.reasoningEnd || msg.metadata?.reasoning) {
         const channel = this.channels[msg.channel];
         if (channel?.showReasoning) await this.sendWithRetry(channel, msg);

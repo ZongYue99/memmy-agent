@@ -1,3 +1,6 @@
+import { TelegramDelivery } from "./memmate-delivery/provider-delivery.js";
+import { RuntimeStreamDelivery } from "./memmate-delivery/runtime-adapter.js";
+import { guardedMessageFetch } from "./memmate-delivery/desktop-message-tool-transport.js";
 import fs from "node:fs";
 import path from "node:path";
 import { BaseChannel } from "./base.js";
@@ -9,8 +12,6 @@ import { splitMessage } from "../../utils/helpers.js";
 export const TELEGRAM_MAX_MESSAGE_LEN = 4000;
 export const TELEGRAM_HTML_MAX_LEN = 4096;
 export const TELEGRAM_REPLY_CONTEXT_MAX_LEN = TELEGRAM_MAX_MESSAGE_LEN;
-const SEND_MAX_RETRIES = 3;
-const SEND_RETRY_BASE_DELAY_MS = 500;
 const STREAM_EDIT_INTERVAL_DEFAULT = 0.6;
 const MEDIA_GROUP_FLUSH_DELAY_MS = 600;
 
@@ -210,20 +211,22 @@ export class TelegramConfig {
   }
 }
 
-class StreamBuf {
-  text = "";
-  messageId: number | null = null;
-  lastEdit = 0;
-  streamId: string | null = null;
-  constructor(init: Partial<StreamBuf> = {}) {
-    Object.assign(this, init);
-    this.messageId = init.messageId ?? this.messageId;
-    this.lastEdit = init.lastEdit ?? this.lastEdit;
-    this.streamId = init.streamId ?? this.streamId;
-  }
-}
-
 export class TelegramChannel extends BaseChannel {
+  private delivery?: RuntimeStreamDelivery;
+  override deliveryRetryMessage(message: OutboundMessage): OutboundMessage {
+    return this.delivery?.retryMessage(message) ?? message;
+  }
+  private outboundDelivery(): RuntimeStreamDelivery {
+    if (!this.delivery) {
+      const assertCurrent = () => { if (!this.running || this.delivery !== delivery) throw Error("Telegram is not connected"); };
+      const report = (error: unknown) => { this.lastError = error instanceof Error ? error.message : String(error); };
+      const connector = new TelegramDelivery(this.config, guardedMessageFetch(fetch, true), () => this.running, report);
+      const delivery = new RuntimeStreamDelivery(connector, assertCurrent, report);
+      this.delivery = delivery;
+    }
+    return this.delivery;
+  }
+
   static BOT_COMMANDS = [
     ["start", "Start the bot"],
     ["new", "Start a new conversation"],
@@ -257,7 +260,6 @@ export class TelegramChannel extends BaseChannel {
   messageThreads = new Map<string, number>();
   botUserId: number | null = null;
   botUsername: string | null = null;
-  streamBuffers: Record<string, StreamBuf> = {};
 
   constructor(
     config: any = {},
@@ -441,6 +443,7 @@ export class TelegramChannel extends BaseChannel {
   }
 
   override async stop(): Promise<void> {
+    this.delivery?.stop(); this.delivery = undefined;
     this.running = false;
     for (const chatId of [...this.typingTasks.keys()]) this.stopTyping(chatId);
     for (const timer of this.mediaGroupTimers.values()) clearTimeout(timer);
@@ -466,246 +469,22 @@ export class TelegramChannel extends BaseChannel {
   }
 
   override async send(msg: OutboundMessage): Promise<void> {
-    if (!this.app?.bot) return;
     if (!msg.metadata?.agentProgress) {
       this.stopTyping(msg.chatId);
-      const replyMessageId = msg.metadata?.message_id;
-      if (replyMessageId != null) await this.removeReaction(msg.chatId, Number(replyMessageId));
+      if (msg.metadata?.message_id != null) await this.removeReaction(msg.chatId, Number(msg.metadata.message_id));
     }
-    const chatId = Number(msg.chatId);
-    if (!Number.isFinite(chatId)) return;
-    const replyToMessageId = msg.metadata?.message_id;
-    const messageThreadId =
-      msg.metadata?.message_thread_id ??
-      (replyToMessageId != null
-        ? this.messageThreads.get(`${msg.chatId}:${replyToMessageId}`)
-        : null);
-    const threadKwargs = messageThreadId != null ? { message_thread_id: messageThreadId } : {};
-    const replyParameters =
-      this.config.replyToMessage && replyToMessageId
-        ? { message_id: replyToMessageId, allow_sending_without_reply: true }
-        : undefined;
-
-    for (const mediaPath of msg.media ?? []) {
-      await this.sendMedia(chatId, mediaPath, replyParameters, threadKwargs);
-    }
-
-    if (msg.content && msg.content !== "[empty message]") {
-      let text = msg.content;
-      const buttons = msg.buttons ?? [];
-      const replyMarkup = this.buildKeyboard(buttons);
-      if (buttons.length && !replyMarkup)
-        text = `${text}\n\n${TelegramChannel.buttonsAsText(buttons)}`;
-      const chunks = splitMessage(text, TELEGRAM_MAX_MESSAGE_LEN);
-      for (let i = 0; i < chunks.length; i += 1) {
-        await this.sendText(chatId, chunks[i], replyParameters, threadKwargs, {
-          renderAsBlockquote: Boolean(msg.metadata?.toolHint),
-          replyMarkup: i === chunks.length - 1 ? replyMarkup : undefined,
-        });
-      }
-    }
-  }
-
-  private async sendMedia(
-    chatId: number,
-    mediaPath: string,
-    replyParameters: any,
-    threadKwargs: Record<string, any>,
-  ): Promise<void> {
-    const mediaType = TelegramChannel.getMediaType(mediaPath);
-    const bot = this.app.bot;
-    const sender =
-      {
-        photo: bot.send_photo,
-        video: bot.send_video,
-        voice: bot.send_voice,
-        audio: bot.send_audio,
-        document: bot.send_document,
-      }[mediaType] ?? bot.send_document;
-    const param =
-      (
-        {
-          photo: "photo",
-          video: "video",
-          voice: "voice",
-          audio: "audio",
-          document: "document",
-        } as Record<string, string>
-      )[mediaType] ?? "document";
-    const extra = mediaType === "video" ? { supports_streaming: true } : {};
-    try {
-      if (TelegramChannel.isRemoteMediaUrl(mediaPath)) {
-        const [ok, error] = await validateUrlTarget(mediaPath);
-        if (!ok) throw new Error(`unsafe media URL: ${error}`);
-        await this.callWithRetry(sender.bind(bot), {
-          chat_id: chatId,
-          [param]: mediaPath,
-          reply_parameters: replyParameters,
-          ...threadKwargs,
-          ...extra,
-        });
-      } else {
-        await this.callWithRetry(sender.bind(bot), {
-          chat_id: chatId,
-          [param]: fs.readFileSync(mediaPath),
-          filename: path.basename(mediaPath),
-          reply_parameters: replyParameters,
-          ...threadKwargs,
-          ...extra,
-        });
-      }
-    } catch {
-      await bot.send_message({
-        chat_id: chatId,
-        text: `[Failed to send: ${path.basename(mediaPath)}]`,
-        reply_parameters: replyParameters,
-        ...threadKwargs,
-      });
-    }
-  }
-
-  async callWithRetry<T>(fn: (args: any) => Promise<T> | T, args: any): Promise<T> {
-    let last: any;
-    for (let attempt = 1; attempt <= SEND_MAX_RETRIES; attempt += 1) {
-      try {
-        return await fn(args);
-      } catch (error: any) {
-        last = error;
-        const retryAfter = Number(error?.retry_after ?? error?.retryAfter ?? 0);
-        const retryable =
-          retryAfter > 0 ||
-          /timeout|network|pool/i.test(String(error?.message ?? error?.name ?? ""));
-        if (!retryable || attempt === SEND_MAX_RETRIES) throw error;
-        await sleep(
-          retryAfter > 0 ? retryAfter * 1000 : SEND_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
-        );
-      }
-    }
-    throw last;
-  }
-
-  async sendText(
-    chatId: number,
-    text: string,
-    replyParameters: any = undefined,
-    threadKwargs: Record<string, any> = {},
-    opts: { renderAsBlockquote?: boolean; replyMarkup?: any } = {},
-  ): Promise<void> {
-    const html = opts.renderAsBlockquote
-      ? toolHintToTelegramBlockquote(text)
-      : markdownToTelegramHtml(text);
-    try {
-      await this.callWithRetry(this.app.bot.send_message.bind(this.app.bot), {
-        chat_id: chatId,
-        text: html,
-        parse_mode: "HTML",
-        reply_parameters: replyParameters,
-        reply_markup: opts.replyMarkup,
-        ...threadKwargs,
-      });
-    } catch {
-      await this.callWithRetry(this.app.bot.send_message.bind(this.app.bot), {
-        chat_id: chatId,
-        text,
-        reply_parameters: replyParameters,
-        reply_markup: opts.replyMarkup,
-        ...threadKwargs,
-      });
-    }
+    const thread = msg.metadata?.message_thread_id ?? this.messageThreads.get(`${msg.chatId}:${msg.metadata?.message_id}`);
+    if (thread != null) msg = new OutboundMessage({ ...msg, metadata: { ...msg.metadata, message_thread_id: thread } });
+    await this.outboundDelivery().send(msg);
   }
 
   static isNotModifiedError(error: any): boolean {
     return /message is not modified/i.test(String(error?.message ?? error));
   }
 
-  override async sendDelta(
-    chatId: string,
-    delta: string,
-    metadata: Record<string, any> = {},
-  ): Promise<void> {
-    if (!this.app?.bot) return;
-    const intChatId = Number(chatId);
-    if (!Number.isFinite(intChatId)) return;
-    const streamId = metadata.streamId == null ? null : String(metadata.streamId);
-    if (metadata.streamEnd) {
-      const buf = this.streamBuffers[chatId];
-      if (!buf?.messageId || !buf.text) return;
-      if (streamId !== null && buf.streamId !== null && buf.streamId !== streamId) return;
-      if (delta) buf.text += delta;
-      this.stopTyping(chatId);
-      const html = markdownToTelegramHtml(buf.text);
-      const chunks = splitMessage(html, TELEGRAM_HTML_MAX_LEN);
-      await this.callWithRetry(this.app.bot.edit_message_text.bind(this.app.bot), {
-        chat_id: intChatId,
-        message_id: buf.messageId,
-        text: chunks[0],
-        parse_mode: "HTML",
-      }).catch(async (error) => {
-        if (!TelegramChannel.isNotModifiedError(error)) {
-          await this.app.bot.edit_message_text({
-            chat_id: intChatId,
-            message_id: buf.messageId,
-            text: splitMessage(buf.text, TELEGRAM_MAX_MESSAGE_LEN)[0],
-          });
-        }
-      });
-      for (const chunk of chunks.slice(1)) await this.sendText(intChatId, chunk);
-      delete this.streamBuffers[chatId];
-      return;
-    }
-
-    let buf = this.streamBuffers[chatId];
-    if (!buf || (streamId !== null && buf.streamId !== null && buf.streamId !== streamId)) {
-      buf = this.streamBuffers[chatId] = new StreamBuf({ streamId });
-    } else if (buf.streamId === null) {
-      buf.streamId = streamId;
-    }
-    buf.text += delta;
-    if (!buf.text.trim()) return;
-    const now = Date.now() / 1000;
-    const threadKwargs =
-      metadata.message_thread_id != null ? { message_thread_id: metadata.message_thread_id } : {};
-    if (buf.messageId == null) {
-      const sent = await this.callWithRetry(this.app.bot.send_message.bind(this.app.bot), {
-        chat_id: intChatId,
-        text: stripMdBlock(buf.text),
-        ...threadKwargs,
-      });
-      buf.messageId = Number((sent as any)?.message_id ?? (sent as any)?.messageId ?? 0);
-      buf.lastEdit = now;
-    } else if (now - buf.lastEdit >= this.config.streamEditInterval) {
-      await this.callWithRetry(this.app.bot.edit_message_text.bind(this.app.bot), {
-        chat_id: intChatId,
-        message_id: buf.messageId,
-        text: stripMdBlock(buf.text),
-      }).catch((error) => {
-        if (!TelegramChannel.isNotModifiedError(error)) throw error;
-      });
-      buf.lastEdit = now;
-    }
-  }
-
-  async flushStreamOverflow(
-    chatId: number,
-    buf: StreamBuf,
-    threadKwargs: Record<string, any>,
-  ): Promise<void> {
-    const chunks = splitMessage(buf.text, TELEGRAM_MAX_MESSAGE_LEN);
-    if (chunks.length <= 1) return;
-    await this.app.bot
-      .edit_message_text({ chat_id: chatId, message_id: buf.messageId, text: chunks[0] })
-      .catch((error: any) => {
-        if (!TelegramChannel.isNotModifiedError(error)) throw error;
-      });
-    for (const chunk of chunks.slice(1, -1))
-      await this.app.bot.send_message({ chat_id: chatId, text: chunk, ...threadKwargs });
-    const sent = await this.app.bot.send_message({
-      chat_id: chatId,
-      text: chunks.at(-1),
-      ...threadKwargs,
-    });
-    buf.messageId = Number(sent?.message_id ?? sent?.messageId ?? 0);
-    buf.text = chunks.at(-1) ?? "";
+  override async sendDelta(chatId: string, delta: string, metadata: Record<string, any> = {}): Promise<void> {
+    if (metadata.streamEnd) this.stopTyping(chatId);
+    await this.outboundDelivery().delta(new OutboundMessage({ channel: this.name, chatId, content: delta, metadata }));
   }
 
   static senderId(user: any): string {
@@ -1115,10 +894,6 @@ function validateWebhookConfig(config: TelegramConfig): void {
       "webhookSecretToken must be 1-256 characters using only A-Z, a-z, 0-9, _ and -",
     );
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function safeFilename(name: string): string {

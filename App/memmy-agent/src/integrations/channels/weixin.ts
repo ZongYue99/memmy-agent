@@ -1,3 +1,6 @@
+import { WeixinDelivery } from "./memmate-delivery/provider-delivery.js";
+import { outboundMessage } from "./memmate-delivery/runtime-adapter.js";
+import { guardedMessageFetch, withMessageDelivery } from "./memmate-delivery/desktop-message-tool-transport.js";
 /**
  * Memmy WeChat channel implementation.
  *
@@ -910,15 +913,8 @@ export class WeixinChannel extends BaseChannel {
       : null;
 
     try {
-      for (const mediaPath of media) {
-        try {
-          await this.sendMediaFile(chatId, String(mediaPath), contextToken);
-        } catch (err: any) {
-          if (isNetworkLikeError(err) || errorStatus(err) >= 500) throw err;
-          await this.sendText(chatId, `[Failed to send: ${path.basename(String(mediaPath))}]`, contextToken);
-        }
-      }
       for (const chunk of splitMessage(content, WEIXIN_MAX_MESSAGE_LEN)) await this.sendText(chatId, chunk, contextToken);
+      for (const mediaPath of media) await this.sendMediaFile(chatId, String(mediaPath), contextToken);
     } finally {
       if (keepalive) clearInterval(keepalive);
       if (typingTicket && !isProgress) {
@@ -936,113 +932,21 @@ export class WeixinChannel extends BaseChannel {
   }
 
   async sendText(toUserId: string, text: string, contextToken: string): Promise<void> {
-    const itemList = text ? [{ type: ITEM_TEXT, text_item: { text } }] : [];
-    const data = await this.apiPost("ilink/bot/sendmessage", {
-      msg: {
-        from_user_id: "",
-        to_user_id: toUserId,
-        client_id: `memmy-${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
-        message_type: MESSAGE_TYPE_BOT,
-        message_state: MESSAGE_STATE_FINISH,
-        ...(itemList.length ? { item_list: itemList } : {}),
-        ...(contextToken ? { context_token: contextToken } : {}),
-      },
-      base_info: BASE_INFO,
-    });
-    const ret = data.ret ?? 0;
-    const errcode = data.errcode ?? 0;
-    if ((ret !== null && ret !== 0) || (errcode !== null && errcode !== 0)) {
-      throw new Error(`WeChat send text error (ret=${ret}, errcode=${errcode}): ${data.errmsg ?? ""}`);
-    }
+    await this.sendProvider(new OutboundMessage({ channel: this.name, chatId: toUserId, content: text }), contextToken);
   }
 
   async sendMediaFile(toUserId: string, mediaPath: string, contextToken: string): Promise<void> {
-    if (!fs.existsSync(mediaPath)) throw new Error(`Media file not found: ${mediaPath}`);
-    const stat = fs.statSync(mediaPath);
-    if (!stat.isFile()) throw new Error(`Media file not found: ${mediaPath}`);
-    const rawData = fs.readFileSync(mediaPath);
-    const rawSize = rawData.length;
-    const rawMd5 = crypto.createHash("md5").update(rawData).digest("hex");
-    const ext = path.extname(mediaPath).toLowerCase();
-    let uploadType = UPLOAD_MEDIA_FILE;
-    let itemType = ITEM_FILE;
-    let itemKey = "file_item";
-    if (IMAGE_EXTS.has(ext)) {
-      uploadType = UPLOAD_MEDIA_IMAGE;
-      itemType = ITEM_IMAGE;
-      itemKey = "image_item";
-    } else if (VIDEO_EXTS.has(ext)) {
-      uploadType = UPLOAD_MEDIA_VIDEO;
-      itemType = ITEM_VIDEO;
-      itemKey = "video_item";
-    } else if (VOICE_EXTS.has(ext)) {
-      uploadType = UPLOAD_MEDIA_VOICE;
-      itemType = ITEM_VOICE;
-      itemKey = "voice_item";
-    }
+    await this.sendProvider(new OutboundMessage({ channel: this.name, chatId: toUserId, media: [mediaPath] }), contextToken);
+  }
 
-    const aesKeyRaw = crypto.randomBytes(16);
-    const aesKeyHex = aesKeyRaw.toString("hex");
-    const paddedSize = Math.ceil((rawSize + 1) / 16) * 16;
-    const fileKey = crypto.randomBytes(16).toString("hex");
-    const uploadResp = await this.apiPost("ilink/bot/getuploadurl", {
-      filekey: fileKey,
-      media_type: uploadType,
-      to_user_id: toUserId,
-      rawsize: rawSize,
-      rawfilemd5: rawMd5,
-      filesize: paddedSize,
-      no_need_thumb: true,
-      aeskey: aesKeyHex,
-    });
-    const uploadFullUrl = String(uploadResp.upload_full_url ?? "").trim();
-    const uploadParam = String(uploadResp.upload_param ?? "");
-    if (!uploadFullUrl && !uploadParam) throw new Error(`getuploadurl returned no upload URL: ${JSON.stringify(uploadResp)}`);
-
-    const encryptedData = encryptAesEcb(rawData, aesKeyRaw.toString("base64"));
-    const cdnUploadUrl =
-      uploadFullUrl ||
-      `${this.config.cdnBaseUrl}/upload?encrypted_query_param=${encodeURIComponent(uploadParam)}&filekey=${encodeURIComponent(fileKey)}`;
-    const cdnResp = await this.client.post(cdnUploadUrl, {
-      content: encryptedData,
-      body: encryptedData,
-      headers: { "Content-Type": "application/octet-stream" },
-    });
-    const headers = normalizeHeaders(cdnResp?.headers);
-    const downloadParam = headers["x-encrypted-param"] ?? headers["X-Encrypted-Param"];
-    if (!downloadParam) throw new Error("CDN upload response missing x-encrypted-param header");
-
-    const mediaItem: Record<string, any> = {
-      media: {
-        encrypt_query_param: downloadParam,
-        aes_key: Buffer.from(aesKeyHex).toString("base64"),
-        encrypt_type: 1,
-      },
-    };
-    if (itemType === ITEM_IMAGE) mediaItem.mid_size = paddedSize;
-    else if (itemType === ITEM_VIDEO) mediaItem.video_size = paddedSize;
-    else if (itemType === ITEM_FILE) {
-      mediaItem.file_name = path.basename(mediaPath);
-      mediaItem.len = String(rawSize);
-    }
-
-    const data = await this.apiPost("ilink/bot/sendmessage", {
-      msg: {
-        from_user_id: "",
-        to_user_id: toUserId,
-        client_id: `memmy-${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
-        message_type: MESSAGE_TYPE_BOT,
-        message_state: MESSAGE_STATE_FINISH,
-        item_list: [{ type: itemType, [itemKey]: mediaItem }],
-        ...(contextToken ? { context_token: contextToken } : {}),
-      },
-      base_info: BASE_INFO,
-    });
-    const ret = data.ret ?? 0;
-    const errcode = data.errcode ?? 0;
-    if ((ret !== null && ret !== 0) || (errcode !== null && errcode !== 0)) {
-      throw new Error(`WeChat send media error (ret=${ret}, errcode=${errcode}): ${data.errmsg ?? ""}`);
-    }
+  private async sendProvider(message: OutboundMessage, contextToken: string): Promise<void> {
+    const client = this.client;
+    const connector = new WeixinDelivery(this.config.baseUrl.replace(/\/+$/, ""), () => this.makeHeaders({ auth: true }),
+      new Map([[message.chatId, contextToken]]), async (_chatId, token) => token, guardedMessageFetch(fetch, true));
+    await withMessageDelivery({ assertCurrent: () => {
+      this.assertSessionActive();
+      if (this.client !== client) throw Error("Message connector changed");
+    } }, () => connector.send(outboundMessage(message)));
   }
 
 }

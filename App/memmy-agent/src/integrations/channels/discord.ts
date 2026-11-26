@@ -1,3 +1,6 @@
+import { DiscordDelivery } from "./memmate-delivery/provider-delivery.js";
+import { RuntimeStreamDelivery } from "./memmate-delivery/runtime-adapter.js";
+import { guardedMessageFetch } from "./memmate-delivery/desktop-message-tool-transport.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
@@ -9,7 +12,6 @@ export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_MESSAGE_LEN = 2000;
 export const TYPING_INTERVAL_S = 8;
 
-type StreamBuf = { text: string; message: any | null; lastEdit: number; streamId: string | null };
 
 export class DiscordConfig {
   enabled = false;
@@ -176,6 +178,21 @@ export class DiscordBotClient {
 }
 
 export class DiscordChannel extends BaseChannel {
+  private delivery?: RuntimeStreamDelivery;
+  override deliveryRetryMessage(message: OutboundMessage): OutboundMessage {
+    return this.delivery?.retryMessage(message) ?? message;
+  }
+  private outboundDelivery(): RuntimeStreamDelivery {
+    if (!this.delivery) {
+      const assertCurrent = () => { if (!this.running || this.delivery !== delivery) throw Error("Discord is not connected"); };
+      const report = (error: unknown) => { this.lastError = error instanceof Error ? error.message : String(error); };
+      const connector = new DiscordDelivery(this.config, guardedMessageFetch(fetch, true), () => this.running, report);
+      const delivery = new RuntimeStreamDelivery(connector, assertCurrent, report);
+      this.delivery = delivery;
+    }
+    return this.delivery;
+  }
+
   override name = "discord";
   override displayName = "Discord";
   override config: DiscordConfig;
@@ -183,7 +200,6 @@ export class DiscordChannel extends BaseChannel {
   botUserId: string | null = null;
   knownChannels: Record<string, any> = {};
   typingTasks: Record<string, Promise<void>> = {};
-  streamBuffers: Record<string, StreamBuf> = {};
 
   static override defaultConfig(): Record<string, any> {
     return new DiscordConfig() as any;
@@ -212,14 +228,14 @@ export class DiscordChannel extends BaseChannel {
   }
 
   async stop(): Promise<void> {
+    this.delivery?.stop(); this.delivery = undefined;
     this.running = false;
     if (this.client) await this.client.close();
     this.client = null;
   }
 
-  async send(msg: OutboundMessage): Promise<void> {
-    if (!this.client || this.client.isClosed() || !this.client.isReady()) return;
-    await this.client.sendOutbound(msg);
+  override async send(msg: OutboundMessage): Promise<void> {
+    await this.outboundDelivery().send(msg);
   }
 
   rememberChannel(channel: any): void {
@@ -333,32 +349,7 @@ export class DiscordChannel extends BaseChannel {
     });
   }
 
-  async sendDelta(
-    chatId: string,
-    delta: string,
-    metadata: Record<string, any> = {},
-  ): Promise<void> {
-    if (!this.client) return;
-    const streamId = metadata.streamId ?? chatId;
-    const key = `${chatId}:${streamId}`;
-    const buf = this.streamBuffers[key] ?? { text: "", message: null, lastEdit: 0, streamId };
-    buf.text += delta;
-    const channel = this.knownChannels[chatId] ?? this.client.getChannel(Number(chatId));
-    if (!channel) return;
-    if (!buf.message) {
-      buf.message = await channel.send({ content: buf.text || " " });
-    } else if (!metadata.streamEnd || delta) {
-      await buf.message.edit({
-        content: DiscordBotClient.buildChunks(buf.text, [], false)[0] || " ",
-      });
-    }
-    if (metadata.streamEnd) {
-      const chunks = DiscordBotClient.buildChunks(buf.text, [], false);
-      if (chunks.length) await buf.message.edit({ content: chunks[0] });
-      for (const chunk of chunks.slice(1)) await channel.send({ content: chunk });
-      delete this.streamBuffers[key];
-    } else {
-      this.streamBuffers[key] = buf;
-    }
+  override async sendDelta(chatId: string, delta: string, metadata: Record<string, any> = {}): Promise<void> {
+    await this.outboundDelivery().delta(new OutboundMessage({ channel: this.name, chatId, content: delta, metadata }));
   }
 }

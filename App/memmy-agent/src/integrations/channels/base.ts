@@ -89,6 +89,8 @@ export class BaseChannel {
     await this.bus.publishOutbound(message);
   }
 
+  deliveryRetryMessage(message: OutboundMessage): OutboundMessage { return message; }
+
   async sendDelta(
     chatId: string,
     delta: string,
