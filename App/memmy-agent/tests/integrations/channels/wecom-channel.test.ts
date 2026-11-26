@@ -54,42 +54,16 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-class FakeResponse {
-  errcode: number;
-  errmsg: string;
-  body: any;
-  constructor(errcode = 0, body: any = {}, errmsg = "ok") {
-    this.errcode = errcode;
-    this.errmsg = errmsg;
-    this.body = body;
-  }
-}
-
-class FakeWsManager {
-  responses: FakeResponse[];
-  calls: Array<[string, any, string]> = [];
-  constructor(responses: FakeResponse[] = []) {
-    this.responses = [...responses];
-  }
-  async sendReply(reqId: string, data: any, cmd: string): Promise<FakeResponse> {
-    this.calls.push([reqId, data, cmd]);
-    return this.responses.shift() ?? new FakeResponse();
-  }
-}
-
 class FakeWeComClient {
-  wsManager: FakeWsManager;
   downloadCalls: any[] = [];
-  downloadResult: [Buffer | null, string | null] = [null, null];
+  downloadResult: { buffer: Buffer | null; filename?: string } = { buffer: null };
   replyCalls: any[] = [];
   replyStreamCalls: any[] = [];
   sendMessageCalls: any[] = [];
   welcomeCalls: any[] = [];
   replyStreamThrows = false;
-  constructor(responses: FakeResponse[] = []) {
-    this.wsManager = new FakeWsManager(responses);
-  }
-  async downloadFile(url: string, key: string): Promise<[Buffer | null, string | null]> {
+  uploadMedia = vi.fn(async (_data: Buffer, _options: { type: string; filename: string }) => ({ media_id: "media_123" }));
+  async downloadFile(url: string, key: string): Promise<{ buffer: Buffer | null; filename?: string }> {
     this.downloadCalls.push([url, key]);
     return this.downloadResult;
   }
@@ -128,8 +102,19 @@ describe("WeCom runtime startup", () => {
     expect(wecomSdkMock.WSClient).toHaveBeenCalledWith({ botId: "bot-id", secret: "secret" });
     expect(wecomSdkMock.instances[0].on).toHaveBeenCalledWith("message.text", expect.any(Function));
     expect(wecomSdkMock.instances[0].connect).toHaveBeenCalled();
+    expect(channel.running).toBe(false);
+    await wecomSdkMock.instances[0].handlers.get("authenticated")();
     expect(channel.running).toBe(true);
+    await wecomSdkMock.instances[0].handlers.get("error")(new Error("credentials must not leak"));
+    expect(channel.lastError).toContain("connection failed");
+    expect(channel.lastError).not.toContain("credentials must not leak");
+    await wecomSdkMock.instances[0].handlers.get("disconnected")();
+    expect(channel.running).toBe(false);
+    await wecomSdkMock.instances[0].handlers.get("authenticated")();
+    expect(channel.lastError).toBeNull();
     await channel.stop();
+    expect(channel.running).toBe(false);
+    expect(channel.client).toBeNull();
   });
 });
 
@@ -175,12 +160,12 @@ describe("WeCom media download", () => {
     const root = tmpRoot();
     const channel = makeChannel();
     const client = new FakeWeComClient();
-    client.downloadResult = [Buffer.from("\x89PNG\r\nfake image"), "raw_photo.png"];
+    client.downloadResult = { buffer: Buffer.from("\x89PNG\r\nfake image"), filename: "raw_photo.png" };
     channel.client = client;
 
     const saved = await channel.downloadAndSaveMedia("https://example.com/img.png", "aes-key", "image", "../../../photo.png");
 
-    expect(saved).toBe(path.join(root, "media", "wecom", "photo.png"));
+    expect(path.dirname(path.dirname(saved!))).toBe(path.join(root, "media", "wecom"));
     expect(fs.existsSync(saved!)).toBe(true);
     expect(path.basename(saved!)).toBe("photo.png");
     expect(client.downloadCalls).toEqual([["https://example.com/img.png", "aes-key"]]);
@@ -190,7 +175,7 @@ describe("WeCom media download", () => {
     tmpRoot();
     const channel = makeChannel();
     const client = new FakeWeComClient();
-    client.downloadResult = [Buffer.alloc(WECOM_UPLOAD_MAX_BYTES + 1), "big.bin"];
+    client.downloadResult = { buffer: Buffer.alloc(WECOM_UPLOAD_MAX_BYTES + 1), filename: "big.bin" };
     channel.client = client;
 
     await expect(channel.downloadAndSaveMedia("https://example.com/big.bin", "key", "file", "big.bin")).resolves.toBeNull();
@@ -200,7 +185,7 @@ describe("WeCom media download", () => {
     tmpRoot();
     const channel = makeChannel();
     const client = new FakeWeComClient();
-    client.downloadResult = [null, null];
+    client.downloadResult = { buffer: null };
     channel.client = client;
 
     await expect(channel.downloadAndSaveMedia("https://example.com/fail.png", "key", "image")).resolves.toBeNull();
@@ -208,64 +193,34 @@ describe("WeCom media download", () => {
 });
 
 describe("WeCom media upload", () => {
-  it("uploads local files through init, chunk, and finish steps", async () => {
+  it("uses the public SDK upload API", async () => {
     const root = tmpRoot();
     const file = path.join(root, "photo.png");
-    fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-    const client = new FakeWeComClient([
-      new FakeResponse(0, { upload_id: "up_1" }),
-      new FakeResponse(0, {}),
-      new FakeResponse(0, { media_id: "media_abc" }),
-    ]);
-    const channel = makeChannel();
-    channel.generateReqId = (prefix) => `req-${prefix}`;
-
-    await expect(channel.uploadMediaWs(client, file)).resolves.toEqual(["media_abc", "image"]);
-    expect(client.wsManager.calls.map((call) => call[2])).toEqual([
-      "aibot_upload_media_init",
-      "aibot_upload_media_chunk",
-      "aibot_upload_media_finish",
-    ]);
+    fs.writeFileSync(file, "image data");
+    const client = new FakeWeComClient();
+    await expect(makeChannel().uploadMediaWs(client, file)).resolves.toEqual(["media_123", "image"]);
+    expect(client.uploadMedia).toHaveBeenCalledWith(Buffer.from("image data"), { type: "image", filename: "photo.png" });
   });
 
-  it("returns null tuple for oversized local files", async () => {
+  it("rejects oversized files before calling the SDK", async () => {
     const root = tmpRoot();
     const file = path.join(root, "large.bin");
     fs.closeSync(fs.openSync(file, "w"));
     fs.truncateSync(file, WECOM_UPLOAD_MAX_BYTES + 1);
-
-    await expect(makeChannel().uploadMediaWs(new FakeWeComClient(), file)).resolves.toEqual([null, null]);
+    const client = new FakeWeComClient();
+    await expect(makeChannel().uploadMediaWs(client, file)).resolves.toEqual([null, null]);
+    expect(client.uploadMedia).not.toHaveBeenCalled();
   });
 
-  it("returns null tuple when upload init fails", async () => {
+  it("handles upload failures and missing media IDs", async () => {
     const root = tmpRoot();
     const file = path.join(root, "doc.txt");
     fs.writeFileSync(file, "hello");
-
-    await expect(makeChannel().uploadMediaWs(new FakeWeComClient([new FakeResponse(50001, {}, "invalid")]), file)).resolves.toEqual([null, null]);
-  });
-
-  it("returns null tuple when an upload chunk fails", async () => {
-    const root = tmpRoot();
-    const file = path.join(root, "photo.png");
-    fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-
-    await expect(
-      makeChannel().uploadMediaWs(new FakeWeComClient([new FakeResponse(0, { upload_id: "up_1" }), new FakeResponse(50002, {}, "chunk fail")]), file),
-    ).resolves.toEqual([null, null]);
-  });
-
-  it("returns null tuple when upload finish omits media_id", async () => {
-    const root = tmpRoot();
-    const file = path.join(root, "photo.png");
-    fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-
-    await expect(
-      makeChannel().uploadMediaWs(
-        new FakeWeComClient([new FakeResponse(0, { upload_id: "up_1" }), new FakeResponse(0, {}), new FakeResponse(0, {})]),
-        file,
-      ),
-    ).resolves.toEqual([null, null]);
+    const client = new FakeWeComClient();
+    client.uploadMedia.mockRejectedValueOnce(new Error("upload failed"));
+    await expect(makeChannel().uploadMediaWs(client, file)).resolves.toEqual([null, null]);
+    client.uploadMedia.mockResolvedValueOnce({ media_id: "" });
+    await expect(makeChannel().uploadMediaWs(client, file)).resolves.toEqual([null, null]);
   });
 });
 
@@ -283,7 +238,7 @@ describe("WeCom send", () => {
     expect(client.replyStreamCalls[0][2]).toBe("hello");
   });
 
-  it("keeps progress frame streams unfinished", async () => {
+  it("finishes standalone progress messages without leaving orphaned streams", async () => {
     const channel = makeChannel();
     const client = new FakeWeComClient();
     channel.client = client;
@@ -293,7 +248,7 @@ describe("WeCom send", () => {
     await channel.send(new OutboundMessage({ channel: "wecom", chatId: "chat1", content: "thinking...", metadata: { agentProgress: true } }));
 
     expect(client.replyStreamCalls[0][2]).toBe("thinking...");
-    expect(client.replyStreamCalls[0][3]).toEqual({ finish: false });
+    expect(client.replyStreamCalls[0][3]).toBe(true);
   });
 
   it("uses proactive sendMessage when no frame is stored", async () => {
@@ -311,11 +266,7 @@ describe("WeCom send", () => {
     const file = path.join(root, "photo.png");
     fs.writeFileSync(file, "png");
     const channel = makeChannel();
-    const client = new FakeWeComClient([
-      new FakeResponse(0, { upload_id: "up_1" }),
-      new FakeResponse(0, {}),
-      new FakeResponse(0, { media_id: "media_123" }),
-    ]);
+    const client = new FakeWeComClient();
     channel.client = client;
     channel.generateReqId = (prefix) => `req-${prefix}`;
     channel.chatFrames.chat1 = new FakeFrame();
@@ -360,7 +311,7 @@ describe("WeCom inbound processing", () => {
 
     const msg = await channel.bus.consumeInbound();
     expect(msg.senderId).toBe("user1");
-    expect(msg.chatId).toBe("chat1");
+    expect(msg.chatId).toBe("user1");
     expect(msg.content).toBe("hello wecom");
     expect(msg.metadata.msgType).toBe("text");
   });
@@ -391,13 +342,15 @@ describe("WeCom inbound processing", () => {
     const root = tmpRoot();
     const channel = makeChannel(["user1"]);
     const client = new FakeWeComClient();
-    client.downloadResult = [Buffer.from("\x89PNG\r\n"), "photo.png"];
+    client.downloadResult = { buffer: Buffer.from("\x89PNG\r\n"), filename: "photo.png" };
     channel.client = client;
 
     await channel.processMessage(new FakeFrame({ msgid: "msg_img_1", chatid: "chat1", from: { userid: "user1" }, image: { url: "https://example.com/img.png", aeskey: "key123" } }), "image");
 
     const msg = await channel.bus.consumeInbound();
-    expect(msg.media).toEqual([path.join(root, "media", "wecom", "photo.png")]);
+    expect(msg.media).toHaveLength(1);
+    expect(path.basename(msg.media[0]!)).toBe("photo.png");
+    expect(path.dirname(path.dirname(msg.media[0]!))).toBe(path.join(root, "media", "wecom"));
     expect(msg.content).toContain("[image: photo.png]");
   });
 
@@ -405,13 +358,15 @@ describe("WeCom inbound processing", () => {
     const root = tmpRoot();
     const channel = makeChannel(["user1"]);
     const client = new FakeWeComClient();
-    client.downloadResult = [Buffer.from("%PDF-1.4 fake"), "report.pdf"];
+    client.downloadResult = { buffer: Buffer.from("%PDF-1.4 fake"), filename: "report.pdf" };
     channel.client = client;
 
     await channel.processMessage(new FakeFrame({ msgid: "msg_file_1", chatid: "chat1", from: { userid: "user1" }, file: { url: "https://example.com/report.pdf", aeskey: "key456", name: "report.pdf" } }), "file");
 
     const msg = await channel.bus.consumeInbound();
-    expect(msg.media).toEqual([path.join(root, "media", "wecom", "report.pdf")]);
+    expect(msg.media).toHaveLength(1);
+    expect(path.basename(msg.media[0]!)).toBe("report.pdf");
+    expect(path.dirname(path.dirname(msg.media[0]!))).toBe(path.join(root, "media", "wecom"));
     expect(msg.content).toContain("[file: report.pdf]");
   });
 
@@ -419,13 +374,15 @@ describe("WeCom inbound processing", () => {
     const root = tmpRoot();
     const channel = makeChannel(["user1"]);
     const client = new FakeWeComClient();
-    client.downloadResult = [Buffer.from("%PDF-1.4 fake"), "real_name.pdf"];
+    client.downloadResult = { buffer: Buffer.from("%PDF-1.4 fake"), filename: "real_name.pdf" };
     channel.client = client;
 
     await channel.processMessage(new FakeFrame({ msgid: "msg_file_2", chatid: "chat1", from: { userid: "user1" }, file: { url: "https://example.com/x", aeskey: "key456" } }), "file");
 
     const msg = await channel.bus.consumeInbound();
-    expect(msg.media).toEqual([path.join(root, "media", "wecom", "real_name.pdf")]);
+    expect(msg.media).toHaveLength(1);
+    expect(path.basename(msg.media[0]!)).toBe("real_name.pdf");
+    expect(path.dirname(path.dirname(msg.media[0]!))).toBe(path.join(root, "media", "wecom"));
     expect(msg.content).toContain("[file: real_name.pdf]");
   });
 
@@ -444,7 +401,7 @@ describe("WeCom inbound processing", () => {
     const root = tmpRoot();
     const channel = makeChannel(["user1"]);
     const client = new FakeWeComClient();
-    client.downloadResult = [Buffer.from("\x89PNG\r\n"), "photo.png"];
+    client.downloadResult = { buffer: Buffer.from("\x89PNG\r\n"), filename: "photo.png" };
     channel.client = client;
 
     await channel.processMessage(
@@ -460,11 +417,13 @@ describe("WeCom inbound processing", () => {
 
     const msg = await channel.bus.consumeInbound();
     expect(msg.senderId).toBe("user1");
-    expect(msg.chatId).toBe("chat1");
+    expect(msg.chatId).toBe("user1");
     expect(msg.content).toContain("hello wecom");
     expect(msg.content).toContain("[image: photo.png]");
     expect(msg.metadata.msgType).toBe("mixed");
-    expect(msg.media).toEqual([path.join(root, "media", "wecom", "photo.png")]);
+    expect(msg.media).toHaveLength(1);
+    expect(path.basename(msg.media[0]!)).toBe("photo.png");
+    expect(path.dirname(path.dirname(msg.media[0]!))).toBe(path.join(root, "media", "wecom"));
   });
 
   it("deduplicates repeated message ids", async () => {
@@ -486,5 +445,89 @@ describe("WeCom inbound processing", () => {
     await channel.processMessage(new FakeFrame({ msgid: "msg_empty_1", chatid: "chat1", from: { userid: "user1" }, text: { content: "" } }), "text");
 
     expect(channel.bus.inbound.size).toBe(0);
+  });
+});
+
+describe("WeCom SDK event and streaming contracts", () => {
+  it("subscribes only to typed messages so generic SDK events cannot swallow images", async () => {
+    const channel = makeChannel();
+    await channel.start();
+    const client = wecomSdkMock.instances[0];
+    expect(client.handlers.has("message")).toBe(false);
+    expect(client.handlers.has("event")).toBe(false);
+    const process = vi.spyOn(channel, "processMessage").mockResolvedValue();
+    client.handlers.get("message.image")({ body: { msgtype: "image" } });
+    expect(process).toHaveBeenCalledWith({ body: { msgtype: "image" } }, "image");
+    await channel.stop();
+  });
+
+  it("reuses a stream ID, accumulates deltas and serializes a boolean finish via the real SDK", async () => {
+    const { WSClient } = await vi.importActual<typeof import("@wecom/aibot-node-sdk")>("@wecom/aibot-node-sdk");
+    const client = new WSClient({ botId: "test", secret: "test" });
+    const reply = vi.spyOn(client, "reply").mockResolvedValue({ errcode: 0 } as any);
+    const channel = makeChannel();
+    channel.client = client;
+    channel.chatFrames.chat1 = { headers: { req_id: "newer-message" } };
+    const metadata = { streamId: "turn-1", wecomReqId: "original-message", wecomCallbackAt: Date.now() };
+    await channel.sendDelta("chat1", "Hello", metadata);
+    await channel.sendDelta("chat1", " world", metadata);
+    await channel.sendDelta("chat1", "", { ...metadata, streamEnd: true });
+    const bodies = reply.mock.calls.map((call) => call[1] as any);
+    expect(bodies.map((body) => body.stream.content)).toEqual(["Hello", "Hello world", "Hello world"]);
+    expect(bodies.map((body) => body.stream.finish)).toEqual([false, false, true]);
+    expect(new Set(bodies.map((body) => body.stream.id)).size).toBe(1);
+    expect(reply.mock.calls.every(([frame]) => frame.headers.req_id === "original-message")).toBe(true);
+    await channel.sendDelta("chat1", "Next", { ...metadata, streamId: "turn-2", streamEnd: true });
+    expect((reply.mock.calls[3]![1] as any).stream.id).not.toBe(bodies[0].stream.id);
+    await channel.stop();
+  });
+
+  it("preserves long replies and uses proactive delivery after callbacks expire", async () => {
+    const channel = makeChannel();
+    const client = new FakeWeComClient();
+    channel.client = client;
+    const metadata = { streamId: "long", wecomReqId: "req", wecomCallbackAt: Date.now() };
+    const content = "中".repeat(11000);
+    await channel.sendDelta("chat1", content, metadata);
+    await channel.sendDelta("chat1", "", { ...metadata, streamEnd: true });
+    const finals = client.replyStreamCalls.filter((call) => call[3] === true);
+    expect(finals.map((call) => call[2]).join("")).toBe(content);
+    expect(finals.every((call) => call[2].length <= 5000)).toBe(true);
+    await channel.sendDelta("chat1", "scheduled", { ...metadata, wecomCallbackAt: Date.now() - 25 * 3600_000, streamEnd: true });
+    expect(client.sendMessageCalls[0]).toEqual(["chat1", { msgtype: "markdown", markdown: { content: "scheduled" } }]);
+  });
+
+  it("separates group routing from sender authorization and enables streaming", async () => {
+    const channel = makeChannel(["user1"]);
+    await channel.processMessage({ headers: { req_id: "group-request" }, body: {
+      msgid: "group-message", chattype: 2, chatid: "group1", from: { userid: "user1" }, text: { content: "hello" },
+    } }, "text");
+    const msg = await channel.bus.consumeInbound();
+    expect(msg.chatId).toBe("group1");
+    expect(msg.metadata).toMatchObject({ chatType: "group", wantsStream: true, wecomReqId: "group-request" });
+  });
+
+  it("authorizes enter-chat events by sender even without a chat ID", async () => {
+    const channel = makeChannel(["user1"]);
+    const client = new FakeWeComClient();
+    channel.client = client;
+    channel.config.welcomeMessage = "welcome";
+    const frame = { headers: { req_id: "welcome" }, body: { from: { userid: "user1" } } };
+    await channel.onEnterChat(frame);
+    expect(client.welcomeCalls).toEqual([[frame, { msgtype: "text", text: { content: "welcome" } }]]);
+  });
+
+  it("keeps files with the same name from different messages separate", async () => {
+    tmpRoot();
+    const channel = makeChannel();
+    const client = new FakeWeComClient();
+    channel.client = client;
+    client.downloadResult = { buffer: Buffer.from("first"), filename: "report.txt" };
+    const first = await channel.downloadAndSaveMedia("https://example.com/1", "key", "file");
+    client.downloadResult = { buffer: Buffer.from("second"), filename: "report.txt" };
+    const second = await channel.downloadAndSaveMedia("https://example.com/2", "key", "file");
+    expect(first).not.toBe(second);
+    expect(fs.readFileSync(first!, "utf8")).toBe("first");
+    expect(fs.readFileSync(second!, "utf8")).toBe("second");
   });
 });

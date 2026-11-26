@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { OutboundMessage } from "../../core/runtime-messages/index.js";
 import { getMediaDir } from "../../config/paths.js";
+import { splitMessage } from "../../utils/helpers.js";
 import { BaseChannel } from "./base.js";
 
 export const WECOM_AVAILABLE = true;
@@ -44,6 +45,7 @@ export function guessWecomMediaType(filename: string): string {
 
 export class WecomConfig {
   enabled = false;
+  streaming = true;
   botId = "";
   secret = "";
   allowFrom: string[] = [];
@@ -51,6 +53,7 @@ export class WecomConfig {
 
   constructor(init: Partial<WecomConfig> & Record<string, any> = {}) {
     this.enabled = Boolean(coalesce(init.enabled, this.enabled));
+    this.streaming = init.streaming ?? this.streaming;
     this.botId = coalesce(init.botId, this.botId) ?? "";
     this.secret = coalesce(init.secret, this.secret) ?? "";
     this.allowFrom = asArray(coalesce(init.allowFrom, this.allowFrom));
@@ -65,6 +68,7 @@ export class WecomChannel extends BaseChannel {
   client: any = null;
   processedMessageIds = new Map<string, null>();
   chatFrames: Record<string, any> = {};
+  private streams = new Map<string, { id: string; text: string }>();
   generateReqId: ((prefix: string) => string) | null = null;
 
   static override defaultConfig(): Record<string, any> {
@@ -78,17 +82,22 @@ export class WecomChannel extends BaseChannel {
   }
 
   override async start(): Promise<void> {
-    if (!this.config.botId || !this.config.secret) return;
+    if (!this.config.botId || !this.config.secret) {
+      this.lastError = "WeCom requires Bot ID and Secret.";
+      return;
+    }
+    this.lastError = null;
     if (!this.client) this.client = await this.createDefaultClient();
-    await this.client?.connect?.();
-    await this.client?.start?.();
-    this.running = true;
+    this.client.connect();
   }
 
   override async stop(): Promise<void> {
     this.running = false;
+    this.client?.removeAllListeners?.();
     await this.client?.disconnect?.();
-    await this.client?.close?.();
+    this.client = null;
+    this.chatFrames = {};
+    this.streams.clear();
   }
 
   async createDefaultClient(): Promise<any> {
@@ -100,25 +109,29 @@ export class WecomChannel extends BaseChannel {
         void handler.call(this, frame);
       });
     };
-    bind("connected", this.onConnected);
     bind("authenticated", this.onAuthenticated);
     bind("disconnected", this.onDisconnected);
     bind("error", this.onError);
-    for (const event of ["text", "message.text"]) bind(event, this.onTextMessage);
-    for (const event of ["image", "message.image"]) bind(event, this.onImageMessage);
-    for (const event of ["voice", "message.voice"]) bind(event, this.onVoiceMessage);
-    for (const event of ["file", "message.file"]) bind(event, this.onFileMessage);
+    bind("message.text", this.onTextMessage);
+    bind("message.image", this.onImageMessage);
+    bind("message.voice", this.onVoiceMessage);
+    bind("message.file", this.onFileMessage);
     bind("message.mixed", this.onMixedMessage);
     bind("event.enter_chat", this.onEnterChat);
-    bind("event", (frame: any) => this.processMessage(frame, String(frame?.msgtype ?? frame?.msgType ?? "event")));
-    bind("message", (frame: any) => this.processMessage(frame, String(frame?.msgtype ?? frame?.msgType ?? "text")));
     return client;
   }
 
-  async onConnected(frame: any): Promise<void> {}
-  async onAuthenticated(frame: any): Promise<void> {}
-  async onDisconnected(frame: any): Promise<void> {}
-  async onError(frame: any): Promise<void> {}
+  async onAuthenticated(): Promise<void> {
+    this.running = true;
+    this.lastError = null;
+  }
+  async onDisconnected(): Promise<void> {
+    this.running = false;
+    this.lastError = "WeCom disconnected. Check the network and whether this bot is connected elsewhere.";
+  }
+  async onError(): Promise<void> {
+    this.lastError = "WeCom connection failed. Check the network, Bot ID and Secret.";
+  }
 
   async onTextMessage(frame: any): Promise<void> {
     return this.processMessage(frame, "text");
@@ -138,10 +151,9 @@ export class WecomChannel extends BaseChannel {
 
   async onEnterChat(frame: any): Promise<void> {
     try {
-      const body = frame?.body ?? frame?.body ?? frame ?? {};
-      const chatId = typeof body === "object" ? String(body.chatid ?? "") : "";
-      if (chatId && !this.isAllowed(chatId)) return;
-      if (chatId && this.config.welcomeMessage) {
+      const body = frame?.body ?? frame ?? {};
+      if (!this.isAllowed(String(body.from?.userid ?? ""))) return;
+      if (this.config.welcomeMessage) {
         await this.replyWelcome(frame, { msgtype: "text", text: { content: this.config.welcomeMessage } });
       }
     } catch {
@@ -153,11 +165,11 @@ export class WecomChannel extends BaseChannel {
     try {
       const body = frame?.body ?? (typeof frame === "object" ? frame.body ?? frame : {});
       if (!body || typeof body !== "object") return;
-      const msgId = String(body.msgid || `${body.chatid || ""}_${body.sendertime || ""}`);
+      const msgId = String(body.msgid || frame.headers?.req_id || "");
       const fromInfo = body.from ?? {};
       const senderId = typeof fromInfo === "object" ? String(fromInfo.userid ?? "unknown") : "unknown";
       if (!this.isAllowed(senderId)) return;
-      if (this.processedMessageIds.has(msgId)) return;
+      if (!msgId || this.processedMessageIds.has(msgId)) return;
       this.processedMessageIds.set(msgId, null);
       while (this.processedMessageIds.size > 1000) {
         const first = this.processedMessageIds.keys().next().value;
@@ -165,8 +177,9 @@ export class WecomChannel extends BaseChannel {
         this.processedMessageIds.delete(first);
       }
 
-      const chatType = body.chattype ?? "single";
-      const chatId = String(body.chatid || senderId);
+      const isDm = body.chattype !== "group" && body.chattype !== 2;
+      const chatType = isDm ? "single" : "group";
+      const chatId = String(isDm ? senderId : body.chatid || senderId);
       const contentParts: string[] = [];
       const mediaPaths: string[] = [];
 
@@ -221,7 +234,12 @@ export class WecomChannel extends BaseChannel {
         chatId,
         content,
         media: mediaPaths,
-        metadata: { messageId: msgId, msgType, chatType },
+        isDm,
+        metadata: {
+          messageId: msgId, msgType, chatType,
+          wecomReqId: frame.headers?.req_id,
+          wecomCallbackAt: Date.now(),
+        },
       });
     } catch {
       // Message processing should not crash the websocket receive loop.
@@ -231,7 +249,7 @@ export class WecomChannel extends BaseChannel {
   async downloadAndSaveMedia(fileUrl: string, aesKey: string, mediaType: string, filename?: string | null): Promise<string | null> {
     try {
       if (!this.client || !fileUrl || !aesKey) return null;
-      const [data, sdkName] = await this.downloadFile(fileUrl, aesKey);
+      const { buffer: data, filename: sdkName } = await this.client.downloadFile(fileUrl, aesKey);
       if (!data) return null;
       const buf = Buffer.from(data);
       if (buf.length > WECOM_UPLOAD_MAX_BYTES) return null;
@@ -239,16 +257,14 @@ export class WecomChannel extends BaseChannel {
       fs.mkdirSync(mediaDir, { recursive: true });
       const finalName = sanitizeFilename(filename || sdkName || `${mediaType}-${Math.abs(hashString(fileUrl))}`);
       if (!finalName) return null;
-      const dest = path.join(mediaDir, finalName);
+      const destDir = path.join(mediaDir, crypto.randomUUID());
+      await fsp.mkdir(destDir, { recursive: true });
+      const dest = path.join(destDir, finalName);
       await fsp.writeFile(dest, buf);
       return dest;
     } catch {
       return null;
     }
-  }
-
-  private async downloadFile(fileUrl: string, aesKey: string): Promise<[Buffer | null, string | null]> {
-    return this.client?.downloadFile?.(fileUrl, aesKey) ?? this.client?.download_file?.(fileUrl, aesKey) ?? [null, null];
   }
 
   nextReqId(prefix: string): string {
@@ -259,51 +275,21 @@ export class WecomChannel extends BaseChannel {
     try {
       const fileSize = fs.statSync(filePath).size;
       if (fileSize > WECOM_UPLOAD_MAX_BYTES) throw new Error("File too large");
-      const data = fs.readFileSync(filePath);
+      const data = await fsp.readFile(filePath);
       const filename = path.basename(filePath);
       const mediaType = guessWecomMediaType(filename);
-      const md5 = crypto.createHash("md5").update(data).digest("hex");
-      const chunkSize = 512 * 1024;
-      const chunks: Buffer[] = [];
-      for (let offset = 0; offset < data.length; offset += chunkSize) chunks.push(data.subarray(offset, offset + chunkSize));
-
-      let resp = await this.sendWsReply(
-        client,
-        this.nextReqId("upload-init"),
-        { type: mediaType, filename, total_size: fileSize, total_chunks: chunks.length, md5 },
-        "aibot_upload_media_init",
-      );
-      if (resp.errcode !== 0) return [null, null];
-      const uploadId = resp.body?.upload_id;
-      if (!uploadId) return [null, null];
-      for (const [index, chunk] of chunks.entries()) {
-        resp = await this.sendWsReply(
-          client,
-          this.nextReqId("upload-chunk"),
-          { upload_id: uploadId, chunk_index: index, base64_data: chunk.toString("base64") },
-          "aibot_upload_media_chunk",
-        );
-        if (resp.errcode !== 0) return [null, null];
-      }
-      resp = await this.sendWsReply(client, this.nextReqId("upload-finish"), { upload_id: uploadId }, "aibot_upload_media_finish");
-      if (resp.errcode !== 0 || !resp.body?.media_id) return [null, null];
-      return [resp.body.media_id, mediaType];
+      const result = await client.uploadMedia(data, { type: mediaType, filename });
+      return result.media_id ? [result.media_id, mediaType] : [null, null];
     } catch {
       return [null, null];
     }
-  }
-
-  private async sendWsReply(client: any, reqId: string, data: Record<string, any>, cmd: string): Promise<any> {
-    const manager = client.wsManager ?? client._ws_manager;
-    return manager?.sendReply?.(reqId, data, cmd) ?? manager?.send_reply?.(reqId, data, cmd);
   }
 
   override async send(msg: OutboundMessage): Promise<void> {
     if (!this.client) return;
     try {
       let content = (msg.content || "").trim();
-      const isProgress = Boolean(msg.metadata?.agentProgress);
-      const frame = this.chatFrames[msg.chatId];
+      const frame = this.replyFrame(msg.chatId, msg.metadata);
       for (const filePath of msg.media ?? []) {
         if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) continue;
         const [mediaId, mediaType] = await this.uploadMediaWs(this.client, filePath);
@@ -317,21 +303,52 @@ export class WecomChannel extends BaseChannel {
       }
       if (!content) return;
       if (frame) {
-        await this.replyStream(frame, this.nextReqId("stream"), content, { finish: !isProgress });
+        for (const chunk of splitMessage(content, 5000)) {
+          await this.replyStream(frame, this.nextReqId("stream"), chunk, true);
+        }
       } else {
         await this.sendMessage(msg.chatId, { msgtype: "markdown", markdown: { content } });
       }
     } catch {
-      // Keep channel sends best-effort; a platform failure should not crash the agent loop.
+      this.lastError = "WeCom could not send the message. Check the connection and attachment limits.";
     }
+  }
+
+  override async sendDelta(chatId: string, delta: string, metadata: Record<string, any> = {}): Promise<void> {
+    if (!this.client) return;
+    const key = `${chatId}:${metadata.streamId ?? metadata.wecomReqId ?? "default"}`;
+    const previous = this.streams.get(key);
+    const stream = { id: previous?.id ?? this.nextReqId("stream"), text: (previous?.text ?? "") + delta };
+    const finish = Boolean(metadata.streamEnd);
+    const frame = this.replyFrame(chatId, metadata);
+    const chunks = splitMessage(stream.text, 5000);
+    if (frame && stream.text) {
+      await this.replyStream(frame, stream.id, chunks[0]!, finish);
+      if (finish) {
+        for (const chunk of chunks.slice(1)) await this.replyStream(frame, this.nextReqId("stream"), chunk, true);
+      }
+    } else if (finish && stream.text) {
+      await this.send(new OutboundMessage({ channel: this.name, chatId, content: stream.text, metadata }));
+    }
+    if (finish) this.streams.delete(key);
+    else this.streams.set(key, stream);
+  }
+
+  private replyFrame(chatId: string, metadata: Record<string, any> = {}): any {
+    // Bind replies to the originating turn even when a newer message has arrived in the same chat.
+    if (metadata.wecomReqId) {
+      if (Date.now() - Number(metadata.wecomCallbackAt) > 24 * 3600_000) return undefined;
+      return { headers: { req_id: metadata.wecomReqId } };
+    }
+    return this.chatFrames[chatId];
   }
 
   private async reply(frame: any, payload: Record<string, any>): Promise<void> {
     await (this.client?.reply?.(frame, payload));
   }
 
-  private async replyStream(frame: any, reqId: string, content: string, options: Record<string, any>): Promise<void> {
-    await (this.client?.replyStream?.(frame, reqId, content, options) ?? this.client?.reply_stream?.(frame, reqId, content, options));
+  private async replyStream(frame: any, reqId: string, content: string, finish: boolean): Promise<void> {
+    await this.client.replyStream(frame, reqId, content, finish);
   }
 
   private async replyWelcome(frame: any, payload: Record<string, any>): Promise<void> {
