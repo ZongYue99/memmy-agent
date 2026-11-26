@@ -1659,11 +1659,11 @@ export const IntegrationToolResultSchema = z
 export type IntegrationToolResult = z.infer<typeof IntegrationToolResultSchema>;
 
 /** Schema for channel provider. */
-export const ChannelProviderSchema = z.enum(["telegram", "discord", "imessage", "wechat", "feishu", "dingtalk"]);
+export const ChannelProviderSchema = z.enum(["telegram", "discord", "imessage", "wechat", "feishu", "dingtalk", "wecom"]);
 export type ChannelProvider = z.infer<typeof ChannelProviderSchema>;
 
 /** Schema for channel runtime. */
-export const ChannelRuntimeSchema = z.enum(["telegram", "discord", "imessage", "weixin", "feishu", "dingtalk"]);
+export const ChannelRuntimeSchema = z.enum(["telegram", "discord", "imessage", "weixin", "feishu", "dingtalk", "wecom"]);
 export type ChannelRuntime = z.infer<typeof ChannelRuntimeSchema>;
 
 /** Schema for channel auth kind. */
@@ -1734,6 +1734,8 @@ export type ChannelConnectionsResponse = z.infer<typeof ChannelConnectionsRespon
 
 /** Schema for connect channel input. */
 export const ConnectChannelInputSchema = z.object({
+  botId: z.string().min(1).optional(),
+  secret: z.string().min(1).optional(),
   appId: z.string().min(1).optional(),
   appSecret: z.string().min(1).optional(),
   clientId: z.string().min(1).optional(),

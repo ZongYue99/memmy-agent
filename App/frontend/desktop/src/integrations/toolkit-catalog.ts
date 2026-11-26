@@ -14,6 +14,7 @@ export const CHANNELS: readonly IntegrationCatalogItem[] = Object.freeze([
   { slug: "imessage", name: "iMessage", authKind: "none", isChannel: true },
   { slug: "wechat", name: "WeChat", authKind: "qrCode", isChannel: true },
   { slug: "feishu", name: "Feishu", authKind: "apiKey", isChannel: true },
+  { slug: "wecom", name: "WeCom", authKind: "apiKey", isChannel: true },
   { slug: "dingtalk", name: "DingTalk", authKind: "apiKey", isChannel: true }
 ]);
 

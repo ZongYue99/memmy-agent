@@ -20,7 +20,7 @@ export type { ConnectChannelPhase } from "./connect-channel-modal-state.js";
 type ChannelMessageKey = Parameters<ReturnType<typeof useTranslation>["t"]>[0];
 
 interface ChannelCredentialField {
-  key: "appId" | "appSecret" | "clientId" | "clientSecret" | "token";
+  key: "appId" | "appSecret" | "clientId" | "clientSecret" | "token" | "botId" | "secret";
   labelKey: ChannelMessageKey;
   secret?: boolean;
 }
@@ -36,6 +36,10 @@ const CHANNEL_CREDENTIAL_FIELDS: Partial<Record<ChannelProvider, ChannelCredenti
     { key: "clientId", labelKey: "tools.channel.clientId" },
     { key: "clientSecret", labelKey: "tools.channel.clientSecret", secret: true }
   ],
+  wecom: [
+    { key: "botId", labelKey: "tools.channel.botId" },
+    { key: "secret", labelKey: "tools.channel.botSecret", secret: true }
+  ],
   discord: [
     { key: "token", labelKey: "tools.channel.discordToken", secret: true }
   ],
@@ -48,6 +52,7 @@ const CHANNEL_FORM_BODY_KEY: Partial<Record<ChannelProvider, ChannelMessageKey>>
   wechat: "tools.channel.wechatBody",
   feishu: "tools.channel.feishuBody",
   dingtalk: "tools.channel.dingtalkBody",
+  wecom: "tools.channel.wecomBody",
   discord: "tools.channel.discordBody",
   telegram: "tools.channel.telegramBody",
   imessage: "tools.channel.imessageBody"
@@ -77,6 +82,10 @@ const CHANNEL_TUTORIAL: Partial<Record<ChannelProvider, { url: string; labelKey:
   feishu: {
     url: "https://open.feishu.cn/document/develop-process/self-built-application-development-process",
     labelKey: "tools.channel.feishuTutorial"
+  },
+  wecom: {
+    url: "https://open.work.weixin.qq.com/help2/pc/21657",
+    labelKey: "tools.channel.wecomTutorial"
   },
   discord: {
     url: "https://docs.discord.com/developers/quick-start/getting-started",
@@ -879,7 +888,8 @@ function toChannelProvider(slug?: string): ChannelProvider | null {
     slug === "imessage" ||
     slug === "wechat" ||
     slug === "feishu" ||
-    slug === "dingtalk"
+    slug === "dingtalk" ||
+    slug === "wecom"
   ) {
     return slug;
   }

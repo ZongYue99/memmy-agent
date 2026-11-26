@@ -63,6 +63,18 @@ const CHANNEL_DEFINITIONS: ChannelDefinitionsResponse = ChannelDefinitionsRespon
       ]
     },
     {
+      id: "wecom",
+      runtimeChannel: "wecom",
+      name: "WeCom",
+      authKind: "form",
+      enabled: true,
+      capabilities: ["receiveText", "sendText", "receiveMedia", "sendMedia", "streaming"],
+      fields: [
+        { key: "botId", label: "Bot ID", kind: "text", required: true },
+        { key: "secret", label: "Secret", kind: "secret", required: true }
+      ]
+    },
+    {
       id: "telegram",
       runtimeChannel: "telegram",
       name: "Telegram",
@@ -96,6 +108,7 @@ const PRODUCT_TO_RUNTIME: Record<ChannelProvider, ChannelRuntime> = {
   wechat: "weixin",
   feishu: "feishu",
   dingtalk: "dingtalk",
+  wecom: "wecom",
   telegram: "telegram",
   discord: "discord",
   imessage: "imessage"
@@ -120,6 +133,15 @@ const FORM_CHANNEL_CONNECT: Partial<Record<ChannelProvider, FormChannelConnectCo
       enabled: true,
       clientId: requireNonEmptyString(input.clientId ?? "", "clientId"),
       clientSecret: requireNonEmptyString(input.clientSecret ?? "", "clientSecret"),
+      allowFrom: ["*"]
+    })
+  },
+  wecom: {
+    runtimeChannel: "wecom",
+    buildRuntimePatch: (input) => ({
+      enabled: true,
+      botId: requireNonEmptyString(input.botId ?? "", "botId"),
+      secret: requireNonEmptyString(input.secret ?? "", "secret"),
       allowFrom: ["*"]
     })
   },

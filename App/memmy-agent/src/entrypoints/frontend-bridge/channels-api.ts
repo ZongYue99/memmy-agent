@@ -18,8 +18,8 @@ type ChannelStatus =
   | "error"
   | "unsupported";
 type ChannelDefinition = {
-  id: "wechat" | "feishu" | "dingtalk" | "telegram" | "discord" | "imessage";
-  runtimeChannel: "weixin" | "feishu" | "dingtalk" | "telegram" | "discord" | "imessage";
+  id: "wechat" | "feishu" | "dingtalk" | "telegram" | "discord" | "imessage" | "wecom";
+  runtimeChannel: "weixin" | "feishu" | "dingtalk" | "telegram" | "discord" | "imessage" | "wecom";
   name: string;
   authKind: "qrCode" | "form" | "disabled" | "local";
   enabled: boolean;
@@ -78,6 +78,18 @@ const CHANNEL_DEFINITIONS: ChannelDefinition[] = [
       { key: "clientId", label: "Client ID", kind: "text", required: true },
       { key: "clientSecret", label: "Client Secret", kind: "secret", required: true },
     ],
+  },
+  {
+    id: "wecom",
+    runtimeChannel: "wecom",
+    name: "WeCom",
+    authKind: "form",
+    enabled: true,
+    capabilities: ["receiveText", "sendText", "receiveMedia", "sendMedia", "streaming"],
+    fields: [
+      { key: "botId", label: "Bot ID", kind: "text", required: true },
+      { key: "secret", label: "Secret", kind: "secret", required: true }
+    ]
   },
   {
     id: "telegram",

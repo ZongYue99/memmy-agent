@@ -96,6 +96,23 @@ describe("channel admin API", () => {
     );
   });
 
+  it("exposes WeCom configuration and includes its connection status", async () => {
+    const manager = new FakeManager();
+    const admin = createChannelAdmin(manager as any, {
+      loadChannelSection: () => ({ enabled: true, botId: "bot-id", secret: "secret", running: true }),
+    });
+    expect(admin.definitions().channels).toContainEqual(expect.objectContaining({
+      id: "wecom", runtimeChannel: "wecom", authKind: "form", enabled: true,
+    }));
+    await admin.configure("wecom");
+    expect(admin.status().connections).toContainEqual(expect.objectContaining({
+      id: "channel-wecom-local", provider: "wecom", status: "connected",
+    }));
+    expect(JSON.stringify(admin.status())).not.toContain("secret");
+    await admin.stop("wecom");
+    expect(manager.stopped).toEqual(["wecom"]);
+  });
+
   it("connects Telegram from the latest loaded bot token", async () => {
     const manager = new FakeManager();
     const loadChannelSection = vi.fn((name: string) => ({

@@ -3,6 +3,7 @@ import { MessageCircle } from "lucide-react";
 import type { IntegrationAuthKind, IntegrationCategory } from "@memmy/local-api-contracts";
 import { ALL_INTEGRATION_CATALOG } from "./toolkit-catalog.js";
 import feishuLogoUrl from "../assets/channel-logos/feishu.svg";
+import wecomLogoUrl from "../assets/channel-logos/wecom.ico";
 import dingtalkLogoUrl from "../assets/channel-logos/dingtalk.svg";
 import wechatLogoUrl from "../assets/channel-logos/wechat.svg";
 
@@ -92,6 +93,7 @@ const channelIconBySlug: Record<string, ChannelIconDefinition> = {
 const channelLogoBySlug: Record<string, string> = {
   feishu: feishuLogoUrl,
   dingtalk: dingtalkLogoUrl,
+  wecom: wecomLogoUrl,
   wechat: wechatLogoUrl
 };
 
@@ -153,6 +155,7 @@ export function AgentQueueChannelIcon(props: { channel: string; className?: stri
 }
 
 const taskChannelByTitleSuffix = [
+  { slug: "wecom", name: "企业微信", suffixes: ["企业微信", "WeCom"] },
   { slug: "telegram", name: "Telegram", suffixes: ["Telegram"] },
   { slug: "wechat", name: "\u5fae\u4fe1", suffixes: ["\u5fae\u4fe1", "WeChat"] },
   { slug: "discord", name: "Discord", suffixes: ["Discord"] },

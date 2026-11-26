@@ -14,6 +14,14 @@ afterEach(async () => {
 });
 
 describe("channels local api routes", () => {
+  it("accepts WeCom credentials without stripping them at the API boundary", async () => {
+    const connect = vi.fn(async () => ({ status: "starting", connectionId: "channel-wecom-local" }));
+    app = createServer({ channels: { connect } });
+    const response = await injectJson("POST", "/api/v1/channels/wecom/connect", { botId: "bot-id", secret: "secret" });
+    expect(response.statusCode).toBe(200);
+    expect(connect).toHaveBeenCalledWith("wecom", { botId: "bot-id", secret: "secret" });
+  });
+
   it("registers definitions, connections, connect, poll, and disconnect behind runtime token", async () => {
     const channels = {
       listDefinitions: vi.fn(async () => ({ channels: [{ id: "wechat", runtimeChannel: "weixin", name: "WeChat", authKind: "qrCode", enabled: true, capabilities: [], fields: [] }] })),

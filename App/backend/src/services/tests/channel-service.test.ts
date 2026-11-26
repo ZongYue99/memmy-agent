@@ -135,6 +135,36 @@ describe("channel service", () => {
     expect(memmyAgentAdminClient.configureChannel).toHaveBeenCalledWith("dingtalk");
   });
 
+  it("exposes, connects and disconnects WeCom through the local runtime", async () => {
+    const { service, patchCalls, memmyAgentAdminClient } = createHarness();
+    expect((await service.listDefinitions()).channels).toContainEqual(expect.objectContaining({
+      id: "wecom", runtimeChannel: "wecom", authKind: "form", enabled: true,
+      fields: [
+        { key: "botId", label: "Bot ID", kind: "text", required: true },
+        { key: "secret", label: "Secret", kind: "secret", required: true }
+      ]
+    }));
+    await expect(service.connect("wecom", { botId: " bot-id ", secret: " secret " })).resolves.toEqual({
+      status: "connected", connectionId: "channel-wecom-local"
+    });
+    expect(patchCalls).toEqual([{ name: "wecom", patch: {
+      enabled: true, botId: "bot-id", secret: "secret", allowFrom: ["*"]
+    } }]);
+    expect(memmyAgentAdminClient.configureChannel).toHaveBeenCalledWith("wecom");
+    await service.disconnect("wecom");
+    expect(patchCalls[1]).toEqual({ name: "wecom", patch: { enabled: false } });
+    expect(memmyAgentAdminClient.stopChannel).toHaveBeenCalledWith("wecom");
+  });
+
+  it.each([{ secret: "secret" }, { botId: "bot-id" }, { botId: " ", secret: "secret" }])(
+    "rejects incomplete WeCom credentials before writing config: %j", async (input) => {
+      const { service, patchCalls, memmyAgentAdminClient } = createHarness();
+      await expect(service.connect("wecom", input)).rejects.toThrow(/botId|secret/);
+      expect(patchCalls).toEqual([]);
+      expect(memmyAgentAdminClient.configureChannel).not.toHaveBeenCalled();
+    }
+  );
+
   it("connects Discord by writing the bot token and configuring the discord runtime channel", async () => {
     const { service, patchCalls, memmyAgentAdminClient } = createHarness();
 
