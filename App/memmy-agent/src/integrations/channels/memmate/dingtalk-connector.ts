@@ -1,5 +1,5 @@
-import { remoteInboundMedia, type InboundMedia } from "./im-inbound-media.js";
-import { sendDingTalkMessage } from "./desktop-message-tool-transport.js";
+import { remoteInboundMedia, type InboundMedia } from "../memmate-delivery/im-inbound-media.js";
+import { sendDingTalkMessage } from "../memmate-delivery/desktop-message-tool-transport.js";
 const dynamicImport = (specifier: string): Promise<any> => import(specifier);
 export interface ImInboundMessage {
   provider: "dingtalk"; runtimeChannel: "dingtalk"; chatId: string; conversationId?: string;

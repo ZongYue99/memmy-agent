@@ -9,8 +9,8 @@ import {
   checkMessageDelivery,
   guardedMessageFetch,
   withMessageDelivery,
-} from "./memmate/desktop-message-tool-transport.js";
-import type { InboundMedia } from "./memmate/im-inbound-media.js";
+} from "./memmate-delivery/desktop-message-tool-transport.js";
+import type { InboundMedia } from "./memmate-delivery/im-inbound-media.js";
 
 /** DingTalk permission-error keywords for both API shapes: code/message and errcode/errmsg. */
 const DINGTALK_PERMISSION_PATTERN =

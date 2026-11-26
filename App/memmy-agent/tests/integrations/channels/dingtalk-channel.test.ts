@@ -12,7 +12,7 @@ import {
 import {
   sendDingTalkMessage,
   readMessageMedia,
-} from "../../../src/integrations/channels/memmate/desktop-message-tool-transport.js";
+} from "../../../src/integrations/channels/memmate-delivery/desktop-message-tool-transport.js";
 
 const sdk = vi.hoisted(() => ({ clients: [] as any[] }));
 vi.mock("dingtalk-stream", () => ({
