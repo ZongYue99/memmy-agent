@@ -301,7 +301,7 @@ describe("CLI installation and process isolation", () => {
   it("rejects an official archive checksum mismatch before extracting or executing it", async () => {
     const root = await directory();
     const fetchImpl = vi.fn(async (url: any) => String(url).endsWith("checksums.txt") ? new Response("0".repeat(64) + "  dws-darwin-amd64.tar.gz\n") : new Response("corrupted"));
-    const run = vi.fn(async () => ({ code: 1, stdout: "", stderr: "missing" }));
+    const run = vi.fn<OfficeRun>(async () => ({ code: 1, stdout: "", stderr: "missing" }));
     await expect(ensureOfficeRuntime({ root, provider: "dingtalk", fetchImpl: fetchImpl as any, run, signal: new AbortController().signal, platform: "darwin", arch: "x64" })).rejects.toThrow("checksum mismatch");
     expect(run.mock.calls.some(call => call[0] === "tar")).toBe(false);
     expect((await readdir(root)).some(name => name.startsWith(".install-"))).toBe(false);

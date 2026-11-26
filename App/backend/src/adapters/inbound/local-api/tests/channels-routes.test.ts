@@ -14,6 +14,19 @@ afterEach(async () => {
 });
 
 describe("channels local api routes", () => {
+  it("authenticates office actions, validates options and strips unrecognized response fields", async () => {
+    const dingtalkOffice = vi.fn(async () => ({ provider: "dingtalk", status: "authorizing", cliName: "dws", authorizationUserCode: "ABCD1234", clientSecret: "never-render" }));
+    app = createServer({ channels: { dingtalkOffice } });
+    expect((await app.inject({ method: "POST", url: "/api/v1/channels/dingtalk/office/start", payload: {} })).statusCode).toBe(401);
+    const response = await injectJson("POST", "/api/v1/channels/dingtalk/office/start", { reauthorize: true });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ provider: "dingtalk", status: "authorizing", cliName: "dws", authorizationUserCode: "ABCD1234" });
+    expect(dingtalkOffice).toHaveBeenCalledExactlyOnceWith("start", { reauthorize: true });
+    expect((await injectJson("POST", "/api/v1/channels/dingtalk/office/start", { executable: "/untrusted" })).statusCode).toBe(400);
+    expect((await injectJson("POST", "/api/v1/channels/dingtalk/office/execute", {})).statusCode).toBe(400);
+    expect(dingtalkOffice).toHaveBeenCalledTimes(1);
+  });
+
   it("accepts WeCom credentials without stripping them at the API boundary", async () => {
     const connect = vi.fn(async () => ({ status: "starting", connectionId: "channel-wecom-local" }));
     app = createServer({ channels: { connect } });

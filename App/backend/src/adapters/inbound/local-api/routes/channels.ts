@@ -1,5 +1,6 @@
 /** Channels module. */
 import {
+  OfficeIntegrationStateSchema, OfficeIntegrationStartOptionsSchema,
   ChannelConnectionsResponseSchema,
   ChannelDefinitionsResponseSchema,
   ChannelProviderSchema,
@@ -30,6 +31,13 @@ const ChannelPollParamsSchema = ChannelProviderParamsSchema.extend({
 
 /** Registers register channel routes. */
 export function registerChannelRoutes(app: FastifyInstance, options: RegisterChannelRoutesOptions): void {
+  app.post("/api/v1/channels/dingtalk/office/:action", { preHandler: options.authenticateRuntimeToken },
+    withErrorEnvelope(async (request, reply) => {
+      const { action } = z.object({ action: z.enum(["state", "start", "cancel", "disable"]) }).parse(request.params);
+      const input = OfficeIntegrationStartOptionsSchema.parse(request.body ?? {});
+      if (!options.channels.dingtalkOffice) throw new Error("DingTalk office integration is unavailable");
+      return reply.send(OfficeIntegrationStateSchema.parse(await options.channels.dingtalkOffice(action, input)));
+    }));
   app.get(
     "/api/v1/channels/definitions",
     { preHandler: options.authenticateRuntimeToken },

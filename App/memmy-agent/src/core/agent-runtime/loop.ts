@@ -1,3 +1,4 @@
+import { refreshOfficeInstructions } from "../../integrations/office/runtime.js";
 import { computerUseRequestContext } from "./computer-use-request-context.js";
 import { agentTaskActivity } from "./task-activity.js";
 import { OUTPUT_FEEDBACK_KEY, OutputDelivery, clearOutputDelivery, DELIVERY_NOT_CONFIRMED, hasOutputObligations } from "./tools/output-location.js";
@@ -4680,6 +4681,7 @@ export class AgentLoop {
       sessionBindingOverride?: WebuiSessionBinding | null;
     } = {},
   ): Promise<OutboundMessage | null> {
+    await refreshOfficeInstructions().catch(() => undefined);
     turnId ??= firstString(msg.metadata?.turn_id, msg.metadata?.turnId) ?? cryptoRandomId();
     const rawChatId = String(msg.chatId ?? "");
     const separator = rawChatId.indexOf(":");
@@ -4945,6 +4947,7 @@ export class AgentLoop {
     sessionKey?: string,
     options: Parameters<AgentLoop["processMessageTurn"]>[2] = {},
   ): Promise<OutboundMessage | null> {
+    await refreshOfficeInstructions().catch(() => undefined);
     return agentTaskActivity.run(() => this.processMessageTurn(message, sessionKey, options));
   }
 

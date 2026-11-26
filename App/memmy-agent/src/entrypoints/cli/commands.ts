@@ -1,3 +1,4 @@
+import { disposeOfficeRuntime } from "../../integrations/office/runtime.js";
 import { Command } from "commander";
 import { mutateRuntimeConfig, mutateRuntimeConfigSync } from "@memmy/migrations";
 import fs from "node:fs";
@@ -1612,6 +1613,7 @@ export async function gateway({
       await Promise.allSettled([
         inboundTask,
         manager.stopAll(),
+        disposeOfficeRuntime(),
         Promise.resolve(
           typeof sessionStore.flushAll === "function"
             ? sessionStore.flushAll({

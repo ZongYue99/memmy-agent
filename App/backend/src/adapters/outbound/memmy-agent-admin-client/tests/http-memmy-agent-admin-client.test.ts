@@ -17,6 +17,25 @@ afterEach(async () => {
 });
 
 describe("http memmy-agent admin client", () => {
+  it("sends DingTalk registration and office actions over the authenticated runtime bridge", async () => {
+    const fetchFn = vi.fn(async (input: any, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/webui/bootstrap") return Response.json({ token: "boot-token" });
+      expect(init?.headers).toMatchObject({ authorization: "Bearer boot-token" });
+      expect(init?.method).toBe("POST");
+      if (path === "/api/channels/dingtalk/login/poll") {
+        expect(JSON.parse(String(init.body))).toEqual({ pollToken: "public-scan-token" });
+        return Response.json({ status: "connected", credentials: { clientId: "bot", clientSecret: "private-secret" } });
+      }
+      expect(path).toBe("/api/channels/dingtalk/office/start");
+      expect(JSON.parse(String(init?.body))).toEqual({ reauthorize: true });
+      return Response.json({ provider: "dingtalk", status: "authorizing", cliName: "dws", authorizationStage: "permissions" });
+    });
+    const client = createHttpMemmyAgentAdminClient({ fetchFn });
+    expect(await client.dingtalkLogin!("poll", "public-scan-token")).toMatchObject({ credentials: { clientId: "bot" } });
+    expect(await client.dingtalkOffice!("start", { reauthorize: true })).toMatchObject({ authorizationStage: "permissions" });
+  });
+
   it("starts, reads and stops an assist run, keeping the runtime's reason when it refuses", async () => {
     const bodies: unknown[] = [];
     const fetchFn = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {

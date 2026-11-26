@@ -1,5 +1,6 @@
 /** Channel service module. */
 import {
+  OfficeIntegrationStartOptionsSchema, type OfficeIntegrationState, type OfficeIntegrationStartOptions,
   ChannelConnectionsResponseSchema,
   ChannelDefinitionsResponseSchema,
   ConnectChannelResponseSchema,
@@ -54,9 +55,9 @@ const CHANNEL_DEFINITIONS: ChannelDefinitionsResponse = ChannelDefinitionsRespon
       id: "dingtalk",
       runtimeChannel: "dingtalk",
       name: "DingTalk",
-      authKind: "form",
+      authKind: "qrCode",
       enabled: true,
-      capabilities: ["receiveText", "sendText", "streaming"],
+      capabilities: ["receiveText", "sendText", "receiveMedia", "sendMedia"],
       fields: [
         { key: "clientId", label: "Client ID", kind: "text", required: true },
         { key: "clientSecret", label: "Client Secret", kind: "secret", required: true }
@@ -171,6 +172,7 @@ const LOCAL_CHANNEL_CONNECT: Partial<Record<ChannelProvider, { runtimeChannel: C
 };
 
 export interface ChannelService {
+  dingtalkOffice?(action: "state" | "start" | "cancel" | "disable", options?: OfficeIntegrationStartOptions): Promise<OfficeIntegrationState>;
   listDefinitions(): Promise<ChannelDefinitionsResponse>;
   listConnections(): Promise<ChannelConnectionsResponse>;
   connect(provider: ChannelProvider, input: ConnectChannelInput): Promise<ConnectChannelResponse>;
@@ -192,7 +194,32 @@ export interface CreateChannelServiceOptions {
 export function createChannelService(options: CreateChannelServiceOptions): ChannelService {
   const toolConnectionAnalytics = options.toolConnectionAnalytics ?? createToolConnectionAnalytics();
 
+  let dingEpoch = 0;
+  let dingQueue: Promise<unknown> = Promise.resolve();
+  let dingPoll: { token: string; epoch: number; result: Promise<ConnectChannelResponse> } | undefined;
+  let dingToken: string | undefined;
+  const expiredDing = () => parseConnectResponse("dingtalk", "expired");
+  const dingLogin = (action: "start" | "poll" | "cancel", token?: string) => {
+    if (!options.memmyAgentAdminClient.dingtalkLogin) throw new Error("DingTalk registration is unavailable. Restart the app.");
+    return options.memmyAgentAdminClient.dingtalkLogin(action, token);
+  };
+  const queueDing = (epoch: number, run: () => Promise<ConnectChannelResponse>) => {
+    const next = dingQueue.catch(() => undefined).then(() => epoch === dingEpoch ? run() : expiredDing());
+    dingQueue = next;
+    return next;
+  };
+  const activateDing = (epoch: number, input: ConnectChannelInput) => queueDing(epoch, async () => {
+    await options.memmyConfigWriter.patchChannelConfig("dingtalk", FORM_CHANNEL_CONNECT.dingtalk!.buildRuntimePatch(input));
+    if (epoch !== dingEpoch) return expiredDing();
+    const result = await options.memmyAgentAdminClient.configureChannel("dingtalk");
+    return epoch === dingEpoch ? parseConnectResponse("dingtalk", result.status) : expiredDing();
+  });
+
   return {
+    async dingtalkOffice(action, input) {
+      if (!options.memmyAgentAdminClient.dingtalkOffice) throw new Error("DingTalk office integration is unavailable. Restart the app.");
+      return options.memmyAgentAdminClient.dingtalkOffice(action, OfficeIntegrationStartOptionsSchema.parse(input ?? {}));
+    },
     async listDefinitions() {
       return CHANNEL_DEFINITIONS;
     },
@@ -203,6 +230,21 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
 
     async connect(provider, input) {
       try {
+        if (provider === "dingtalk") {
+          const epoch = ++dingEpoch; dingPoll = undefined; dingToken = undefined;
+          await dingLogin("cancel");
+          if (epoch !== dingEpoch) return expiredDing();
+          if (input.clientId || input.clientSecret) return trackChannelConnectResponse(toolConnectionAnalytics, provider, await activateDing(epoch, input));
+          await queueDing(epoch, async () => {
+            await options.memmyAgentAdminClient.stopChannel("dingtalk");
+            return expiredDing();
+          });
+          if (epoch !== dingEpoch) return expiredDing();
+          const { credentials: _secret, ...response } = await dingLogin("start");
+          if (epoch !== dingEpoch) return expiredDing();
+          dingToken = response.pollToken;
+          return parseConnectResponse(provider, response.status, response);
+        }
         if (provider === "wechat") {
           await options.memmyConfigWriter.patchChannelConfig("weixin", {
             enabled: true,
@@ -262,6 +304,24 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
     async pollConnect(provider, pollToken) {
       try {
         const normalizedPollToken = requireNonEmptyString(pollToken, "pollToken");
+        if (provider === "dingtalk") {
+          if (dingToken !== normalizedPollToken) return expiredDing();
+          if (dingPoll?.token === normalizedPollToken && dingPoll.epoch === dingEpoch) return dingPoll.result;
+          const epoch = dingEpoch;
+          const result = (async () => {
+            const { credentials, ...response } = await dingLogin("poll", normalizedPollToken);
+            if (epoch !== dingEpoch) return expiredDing();
+            if (response.status !== "connected") return parseConnectResponse(provider, response.status, response);
+            if (!credentials) throw new Error("DingTalk authorization did not include bot credentials");
+            return trackChannelConnectResponse(toolConnectionAnalytics, provider, await activateDing(epoch, credentials));
+          })();
+          dingPoll = { token: normalizedPollToken, epoch, result };
+          try {
+            const response = await result;
+            if (response.status !== "connected" && dingPoll?.result === result) dingPoll = undefined;
+            return response;
+          } catch (error) { if (dingPoll?.result === result) dingPoll = undefined; throw error; }
+        }
         if (provider === "feishu") {
           const response = await options.memmyAgentAdminClient.pollFeishuLogin(normalizedPollToken);
           if (response.status !== "connected") {
@@ -307,6 +367,17 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
 
     async disconnect(provider) {
       try {
+        if (provider === "dingtalk") {
+          const epoch = ++dingEpoch; dingPoll = undefined; dingToken = undefined;
+          await dingLogin("cancel");
+          await queueDing(epoch, async () => {
+            await options.memmyConfigWriter.patchChannelConfig("dingtalk", { enabled: false });
+            await options.memmyAgentAdminClient.stopChannel("dingtalk");
+            return parseConnectResponse(provider, "disabled");
+          });
+          toolConnectionAnalytics.trackConnection({ surface: "channel", toolkit: provider, event: "disconnected" });
+          return OkResponseSchema.parse({ ok: true });
+        }
         const runtimeChannel = PRODUCT_TO_RUNTIME[provider];
         if (provider === "wechat" || FORM_CHANNEL_CONNECT[provider] || LOCAL_CHANNEL_CONNECT[provider]) {
           await options.memmyConfigWriter.patchChannelConfig(runtimeChannel, { enabled: false });

@@ -80,21 +80,12 @@ describe("ConnectChannelModal", () => {
     expect(renderModal(channel, { language: "zh-CN" })).toContain("企业微信智能机器人");
   });
 
-  it("DingTalk 表单相位显示 Client ID 和 Client Secret 输入", () => {
-    const html = renderModal({ ...baseChannel, slug: "dingtalk", name: "DingTalk", authKind: "apiKey" });
-
-    expect(html).toContain("Connect DingTalk");
-    expect(html).toContain("Client ID");
-    expect(html).toContain("Client Secret");
-    expect(html).not.toContain("Scan with WeChat");
-  });
-
-  it("DingTalk 表单相位展示指向钉钉官方教程的外链，教用户获取 Client ID / Secret", () => {
-    const html = renderModal({ ...baseChannel, slug: "dingtalk", name: "DingTalk", authKind: "apiKey" });
-
-    expect(html).toContain("https://open.dingtalk.com/document/orgapp/the-creation-and-installation-of-the-application-robot-in-the");
-    expect(html).toContain("How to create a DingTalk robot");
-    expect(html).toContain("target=\"_blank\"");
+  it("DingTalk defaults to MemMate's scan flow with manual setup and office opt-in", () => {
+    const html = renderModal({ ...baseChannel, slug: "dingtalk", name: "DingTalk", authKind: "qrCode" });
+    expect(html).toContain("Connect DingTalk by QR");
+    expect(html).toContain("Already have a DingTalk bot?");
+    expect(html).toContain("CLI");
+    expect(html).not.toContain('type="password"');
   });
 
   it("Feishu 扫码相位保留手动输入入口且不展示手动教程", () => {

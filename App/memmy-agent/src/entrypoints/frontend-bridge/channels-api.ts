@@ -1,3 +1,6 @@
+import { OfficeIntegrationStartOptionsSchema } from "@memmy/local-api-contracts";
+import { DingtalkRegistration } from "../../integrations/channels/dingtalk-registration.js";
+import { officeRuntime, refreshOfficeInstructions } from "../../integrations/office/runtime.js";
 import { ChannelManager } from "../../integrations/channels/manager.js";
 import { loadConfig } from "../../config/loader.js";
 import {
@@ -35,6 +38,8 @@ export interface ChannelAdminOptions {
 }
 
 export interface ChannelAdminApi {
+  dingtalkLogin(action: "start" | "poll" | "cancel", token?: string): Promise<Record<string, any>>;
+  dingtalkOffice(action: "state" | "start" | "cancel" | "disable", options?: unknown): Promise<import("@memmy/local-api-contracts").OfficeIntegrationState>;
   definitions(): { channels: ChannelDefinition[] };
   status(): { connections: Array<Record<string, any>> };
   configure(runtimeChannel: string): Promise<{ status: ChannelStatus; running: boolean }>;
@@ -71,9 +76,9 @@ const CHANNEL_DEFINITIONS: ChannelDefinition[] = [
     id: "dingtalk",
     runtimeChannel: "dingtalk",
     name: "DingTalk",
-    authKind: "form",
+    authKind: "qrCode",
     enabled: true,
-    capabilities: ["receiveText", "sendText", "streaming"],
+    capabilities: ["receiveText", "sendText", "receiveMedia", "sendMedia"],
     fields: [
       { key: "clientId", label: "Client ID", kind: "text", required: true },
       { key: "clientSecret", label: "Client Secret", kind: "secret", required: true },
@@ -131,9 +136,23 @@ export function createChannelAdmin(
   manager: ChannelManager,
   options: ChannelAdminOptions = {},
 ): ChannelAdminApi {
+  const registration = new DingtalkRegistration(fetch, process.env.MEMMY_DINGTALK_REGISTRATION_SOURCE);
   const loadChannelSection = options.loadChannelSection ?? loadRuntimeChannelSection;
 
   return {
+    async dingtalkLogin(action, token) {
+      if (action === "cancel") { registration.cancel(); return { status: "expired" }; }
+      if (action === "start") return registration.start();
+      return registration.poll(token ?? "");
+    },
+    async dingtalkOffice(action, options) {
+      const office = officeRuntime();
+      const state = action === "state" ? await office.getState("dingtalk")
+        : action === "start" ? await office.start("dingtalk", OfficeIntegrationStartOptionsSchema.parse(options ?? {}))
+        : await office[action]("dingtalk");
+      await refreshOfficeInstructions();
+      return state;
+    },
     definitions() {
       return {
         channels: CHANNEL_DEFINITIONS.map((definition) => ({
@@ -177,6 +196,7 @@ export function createChannelAdmin(
     },
 
     async stop(runtimeChannel) {
+      if (runtimeChannel === "dingtalk") registration.cancel();
       await manager.stopChannelByName(runtimeChannel);
       return { status: "disabled", running: false };
     },

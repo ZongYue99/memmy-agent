@@ -1,4 +1,5 @@
 import {
+  OfficeIntegrationStateSchema, type OfficeIntegrationState, type OfficeIntegrationStartOptions,
   ChannelConnectionsResponseSchema,
   ChannelDefinitionsResponseSchema,
   ConnectChannelResponseSchema,
@@ -17,6 +18,7 @@ import {
 import { requestJson } from "./http.js";
 
 export interface ChannelsClient {
+  dingtalkOffice?(action: "state" | "start" | "cancel" | "disable", options?: OfficeIntegrationStartOptions): Promise<OfficeIntegrationState>;
   listDefinitions(): Promise<ChannelDefinitionsResponse>;
   listConnections(): Promise<ChannelConnectionsResponse>;
   connect(provider: ChannelProvider, input?: ConnectChannelInput): Promise<ConnectChannelResponse>;
@@ -43,6 +45,10 @@ export const channelEndpointPaths = {
  */
 export function createHttpChannelsClient(config: RuntimeConfig): ChannelsClient {
   return {
+    async dingtalkOffice(action, options) {
+      return requestJson({ config, path: `/api/v1/channels/dingtalk/office/${action}`, schema: OfficeIntegrationStateSchema,
+        init: { method: "POST" }, body: options ?? {} });
+    },
     async listDefinitions() {
       return requestJson({
         config,

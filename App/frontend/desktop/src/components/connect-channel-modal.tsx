@@ -1,5 +1,9 @@
 /** Connect channel modal module. */
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useImOffice } from "../api/use-im-office.js";
+import { useImOfficeTranslation } from "../i18n/im-office-messages.js";
+import { ImOfficePanel } from "./im-office-panel.js";
+import type { ImOfficeClient } from "../api/im-office-client.js";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ChannelProvider, ConnectChannelInput, ConnectChannelResponse } from "@memmy/local-api-contracts";
 import type { ChannelsClient } from "../api/channels-client.js";
@@ -25,7 +29,7 @@ interface ChannelCredentialField {
   secret?: boolean;
 }
 
-type FeishuSetupMethod = "scan" | "manual";
+type ChannelSetupMethod = "scan" | "manual";
 
 const CHANNEL_CREDENTIAL_FIELDS: Partial<Record<ChannelProvider, ChannelCredentialField[]>> = {
   feishu: [
@@ -67,7 +71,7 @@ const FEISHU_FORM_PERMISSION_NOTE_ITEMS: ReadonlyArray<{
   { scopeKey: "tools.channel.feishuPermissionNoteScope3", descKey: "tools.channel.feishuPermissionNoteDesc3" }
 ];
 
-const QR_CHANNELS: ChannelProvider[] = ["wechat", "feishu"];
+const QR_CHANNELS: ChannelProvider[] = ["wechat", "feishu", "dingtalk"];
 
 const LOCAL_CHANNELS: ChannelProvider[] = ["imessage"];
 
@@ -113,19 +117,33 @@ export interface ConnectChannelModalProps {
 export function ConnectChannelModal(props: ConnectChannelModalProps) {
   const { t } = useTranslation();
   const provider = toChannelProvider(props.channel?.slug);
+  const { t: officeT } = useImOfficeTranslation();
+  const officeClient = useMemo<ImOfficeClient | null>(() => props.client.dingtalkOffice ? {
+    getState: () => props.client.dingtalkOffice!("state"),
+    start: (_provider, options) => props.client.dingtalkOffice!("start", options),
+    cancel: () => props.client.dingtalkOffice!("cancel"),
+    disable: () => props.client.dingtalkOffice!("disable"),
+  } : null, [props.client]);
+  const office = useImOffice(props.open ? provider : null, officeClient);
+  const [officeSelected, setOfficeSelected] = useState(true);
+  const autoStartOffice = useRef(false);
+  const autoStartQr = useRef(true);
+  const requestSequence = useRef(0);
+  const polling = useRef(false);
   const [phase, setPhase] = useState<ConnectChannelPhase>(() =>
     deriveInitialChannelPhase(props.connection, props.forcedPhase, props.forcedConnectResponse)
   );
   const [activeConnection, setActiveConnection] = useState<IntegrationConnection | undefined>(props.connection);
   const [connectResponse, setConnectResponse] = useState<ConnectChannelResponse | undefined>(props.forcedConnectResponse);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
-  const [feishuSetupMethod, setFeishuSetupMethod] = useState<FeishuSetupMethod>("scan");
+  const [setupMethod, setChannelSetupMethod] = useState<ChannelSetupMethod>("scan");
   const [errorMessage, setErrorMessage] = useState("");
   const inFlightConnectRef = useRef(false);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
 
   useEffect(() => {
+    requestSequence.current += 1;
     setPhase(deriveInitialChannelPhase(props.connection, props.forcedPhase, props.forcedConnectResponse));
     setActiveConnection(props.connection);
     setConnectResponse(props.forcedConnectResponse);
@@ -138,6 +156,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
       return;
     }
 
+    if (provider === "dingtalk" && setupMethod === "scan" && inFlightConnectRef.current && connectResponse?.status !== "starting") return;
     setActiveConnection(props.connection);
     setConnectResponse((currentResponse) =>
       deriveChannelConnectResponseAfterConnectionRefresh(currentResponse, props.connection)
@@ -159,12 +178,17 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
 
   useEffect(() => {
     if (props.open) {
-      setFeishuSetupMethod("scan");
+      setChannelSetupMethod("scan");
+      autoStartQr.current = true;
     }
   }, [props.open, props.channel?.slug]);
 
   const handleClose = useCallback(() => {
+    requestSequence.current += 1;
     const currentPhase = phaseRef.current;
+    if (provider === "dingtalk" && (currentPhase === "starting" || currentPhase === "pendingQr")) {
+      void props.client.disconnect(provider).catch(() => undefined);
+    }
     const shouldReportCancel =
       inFlightConnectRef.current && (currentPhase === "starting" || currentPhase === "pendingQr");
     if (shouldReportCancel && provider) {
@@ -199,7 +223,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
       return;
     }
 
-    const credentialFields = provider === "feishu" && feishuSetupMethod === "scan"
+    const credentialFields = (provider === "feishu" || provider === "dingtalk") && setupMethod === "scan"
       ? undefined
       : CHANNEL_CREDENTIAL_FIELDS[provider];
     if (credentialFields && credentialFields.some((field) => !(credentials[field.key] ?? "").trim())) {
@@ -208,12 +232,15 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
       return;
     }
 
+    const sequence = ++requestSequence.current;
+    if (provider === "dingtalk") autoStartOffice.current = true;
     inFlightConnectRef.current = true;
     setPhase("starting");
     setErrorMessage("");
 
     try {
       const response = await props.client.connect(provider, buildChannelConnectInput(credentialFields, credentials));
+      if (sequence !== requestSequence.current) return;
       applyConnectResponse({
         provider,
         response,
@@ -226,23 +253,27 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
         }
       });
     } catch (error) {
+      if (sequence !== requestSequence.current) return;
       inFlightConnectRef.current = false;
       setErrorMessage(toErrorMessage(error));
       setPhase("error");
     }
-  }, [credentials, feishuSetupMethod, props, provider, t]);
+  }, [credentials, setupMethod, props, provider, t]);
 
   const handlePoll = useCallback(async () => {
-    if (!provider || !connectResponse?.pollToken) {
+    if (!provider || !connectResponse?.pollToken || polling.current) {
       return;
     }
 
+    const sequence = requestSequence.current;
+    polling.current = true;
     inFlightConnectRef.current = true;
-    setPhase("starting");
+    if (provider !== "dingtalk") setPhase("starting");
     setErrorMessage("");
 
     try {
       const response = await props.client.pollConnect(provider, connectResponse.pollToken);
+      if (sequence !== requestSequence.current) return;
       applyConnectResponse({
         provider,
         response,
@@ -255,10 +286,11 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
         }
       });
     } catch (error) {
+      if (sequence !== requestSequence.current) return;
       inFlightConnectRef.current = false;
       setErrorMessage(toErrorMessage(error));
       setPhase("error");
-    }
+    } finally { polling.current = false; }
   }, [connectResponse?.pollToken, props, provider]);
 
   const handleDisconnect = useCallback(async () => {
@@ -266,6 +298,8 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
       return;
     }
 
+    requestSequence.current += 1;
+    autoStartQr.current = false;
     inFlightConnectRef.current = false;
     setPhase("disconnecting");
     setErrorMessage("");
@@ -281,6 +315,38 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
       setPhase("error");
     }
   }, [props, provider]);
+
+  useEffect(() => {
+    if (!props.open || provider !== "dingtalk" || phase !== "pendingQr") return;
+    const timer = window.setInterval(() => void handlePoll(), 3000);
+    return () => window.clearInterval(timer);
+  }, [props.open, provider, phase, handlePoll]);
+
+  useEffect(() => {
+    if (props.open && provider === "dingtalk" && phase === "idle" && setupMethod === "scan" && !props.forcedPhase && autoStartQr.current) {
+      autoStartQr.current = false;
+      void handleConnect();
+    }
+  }, [props.open, provider, phase, setupMethod, props.forcedPhase, handleConnect]);
+
+  useEffect(() => {
+    if (provider === "dingtalk" && phase === "connected" && autoStartOffice.current) {
+      autoStartOffice.current = false;
+      if (officeSelected) void office.run("dingtalk", "start");
+    }
+  }, [provider, phase, officeSelected, office.run]);
+
+  const changeSetupMethod = async (method: ChannelSetupMethod) => {
+    requestSequence.current += 1;
+    setChannelSetupMethod(method);
+    autoStartQr.current = method === "scan";
+    if (provider === "dingtalk") {
+      inFlightConnectRef.current = false;
+      setPhase("starting");
+      try { await props.client.disconnect(provider); setConnectResponse(undefined); setPhase("idle"); }
+      catch (error) { setErrorMessage(toErrorMessage(error)); setPhase("error"); }
+    }
+  };
 
   if (!props.open || !props.channel) {
     return null;
@@ -336,11 +402,11 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
             channel: props.channel,
             connectResponse,
             credentials,
-            feishuSetupMethod,
+            setupMethod,
             errorMessage,
             lastError: activeConnection?.lastError ?? null,
             onCredentialChange: (key, value) => setCredentials((prev) => ({ ...prev, [key]: value })),
-            onFeishuSetupMethodChange: setFeishuSetupMethod,
+            onChannelSetupMethodChange: (method) => void changeSetupMethod(method),
             onConnect: handleConnect,
             onPoll: handlePoll,
             onDisconnect: handleDisconnect,
@@ -349,8 +415,14 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
               setErrorMessage("");
               setPhase("idle");
             },
-            t
+            t, officeT
           })}
+          {provider === "dingtalk" && (phase === "starting" || phase === "pendingQr") ? <button type="button" className="w-full text-xs text-stone-500" onClick={() => void changeSetupMethod("manual")}>{officeT("useManual", { name: props.channel.name })}</button> : null}
+          {provider === "dingtalk" && phase === "pendingQr" ? <button type="button" className="w-full text-xs text-action-sky" onClick={() => void handleConnect()}>{officeT("renew")}</button> : null}
+          {provider === "dingtalk" ? <ImOfficePanel provider="dingtalk" name={props.channel.name} connected={phase === "connected"}
+            checked={officeSelected} onCheckedChange={setOfficeSelected} state={office.states.dingtalk} busy={office.busyProvider === "dingtalk"}
+            error={office.errors.dingtalk} onStart={(options) => void office.run("dingtalk", "start", options)}
+            onCancel={() => void office.run("dingtalk", "cancel")} onDisable={() => void office.run("dingtalk", "disable")} onLater={handleClose} /> : null}
         </div>
       </div>
     </div>
@@ -518,17 +590,18 @@ function renderChannelPhaseBody(input: {
   channel: IntegrationMeta;
   connectResponse?: ConnectChannelResponse;
   credentials: Record<string, string>;
-  feishuSetupMethod: FeishuSetupMethod;
+  setupMethod: ChannelSetupMethod;
   errorMessage: string;
   lastError?: string | null;
   onCredentialChange: (key: string, value: string) => void;
-  onFeishuSetupMethodChange: (method: FeishuSetupMethod) => void;
+  onChannelSetupMethodChange: (method: ChannelSetupMethod) => void;
   onConnect: () => void;
   onPoll: () => void;
   onDisconnect: () => void;
   onClose: () => void;
   onDismiss: () => void;
   t: ReturnType<typeof useTranslation>["t"];
+  officeT: ReturnType<typeof useImOfficeTranslation>["t"];
 }): ReactNode {
   if (input.phase === "starting") {
     return <p className="text-sm text-stone-500">{input.t("tools.connect.connecting")}</p>;
@@ -541,7 +614,7 @@ function renderChannelPhaseBody(input: {
           <span className="w-2 h-2 rounded-full bg-sage-500" />
           <span>{input.t("tools.channel.connected", { name: input.channel.name })}</span>
         </div>
-        {input.lastError ? renderFeishuPermissionBanner(input.lastError, input.t) : null}
+        {input.lastError ? input.provider === "feishu" ? renderFeishuPermissionBanner(input.lastError, input.t) : <p role="alert">{input.lastError}</p> : null}
         <div className="grid grid-cols-2 gap-3">
           <button
             type="button"
@@ -595,7 +668,7 @@ function renderChannelPhaseBody(input: {
     if (input.lastError) {
       return (
         <>
-          {renderFeishuPermissionBanner(input.lastError, input.t)}
+          {input.provider === "feishu" ? renderFeishuPermissionBanner(input.lastError, input.t) : <p role="alert">{input.lastError}</p>}
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
@@ -652,23 +725,23 @@ function renderChannelPhaseBody(input: {
   // or a QR-code channel (no input, just shows a description + connect button, and transitions to pendingQr on connect).
   const credentialFields = CHANNEL_CREDENTIAL_FIELDS[input.provider];
   const bodyKey = CHANNEL_FORM_BODY_KEY[input.provider];
-  if (input.provider === "feishu" && input.feishuSetupMethod === "scan") {
+  if ((input.provider === "feishu" || input.provider === "dingtalk") && input.setupMethod === "scan") {
     return (
       <>
-        <p className="text-sm font-normal text-stone-600">{input.t("tools.channel.feishuScanBody")}</p>
+        <p className="text-sm font-normal text-stone-600">{input.provider === "dingtalk" ? input.officeT("scanBody", { name: input.channel.name }) : input.t("tools.channel.feishuScanBody")}</p>
         <button
           type="button"
           className="w-full rounded-xl bg-action-sky text-white text-sm font-normal py-2.5 hover:bg-action-sky-hover transition-colors"
           onClick={input.onConnect}
         >
-          {input.t("tools.channel.feishuScanConnect")}
+          {input.provider === "dingtalk" ? input.officeT("scanConnect", { name: input.channel.name }) : input.t("tools.channel.feishuScanConnect")}
         </button>
         <button
           type="button"
           className="w-full text-xs font-medium text-stone-500 py-1 hover:text-action-sky transition-colors"
-          onClick={() => input.onFeishuSetupMethodChange("manual")}
+          onClick={() => input.onChannelSetupMethodChange("manual")}
         >
-          {input.t("tools.channel.feishuUseManual")}
+          {input.provider === "dingtalk" ? input.officeT("useManual", { name: input.channel.name }) : input.t("tools.channel.feishuUseManual")}
         </button>
       </>
     );
@@ -720,13 +793,13 @@ function renderChannelPhaseBody(input: {
       >
         {input.t("tools.modal.connect")} {input.channel.name}
       </button>
-      {input.provider === "feishu" ? (
+      {input.provider === "feishu" || input.provider === "dingtalk" ? (
         <button
           type="button"
           className="w-full text-xs font-medium text-stone-500 py-1 hover:text-action-sky transition-colors"
-          onClick={() => input.onFeishuSetupMethodChange("scan")}
+          onClick={() => input.onChannelSetupMethodChange("scan")}
         >
-          {input.t("tools.channel.feishuUseScan")}
+          {input.provider === "dingtalk" ? input.officeT("useScan") : input.t("tools.channel.feishuUseScan")}
         </button>
       ) : null}
     </>

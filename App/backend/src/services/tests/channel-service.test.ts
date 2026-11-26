@@ -22,6 +22,8 @@ function createHarness() {
     })
   };
   const memmyAgentAdminClient: MemmyAgentAdminClient = {
+    dingtalkLogin: vi.fn(async (action) => action === "start" ? { status: "pendingQr", pollToken: "ding-poll", qrCodeDataUrl: "data:image/png;base64,ding" } : action === "poll" ? { status: "connected", credentials: { clientId: "ding-app", clientSecret: "private-secret" } } : { status: "expired" }),
+    dingtalkOffice: vi.fn(async () => ({ provider: "dingtalk", status: "ready", cliName: "dws" })),
     getChannelDefinitions: vi.fn(async () => ({ channels: [] })),
     getChannelConnections: vi.fn(async () => ({ connections: [] })),
     configureChannel: vi.fn(async () => ({ status: "connected", running: true })),
@@ -292,5 +294,42 @@ describe("channel service", () => {
       { surface: "channel", toolkit: "discord", event: "failed", error: expect.any(Error) },
     ]);
     expect(memmyAgentAdminClient.pollWeixinLogin).toHaveBeenCalledWith("poll-1");
+  });
+});
+
+describe("DingTalk registration activation", () => {
+  it("persists credentials once, hides secrets and coalesces repeated polls", async () => {
+    const { service, memmyAgentAdminClient, patchCalls } = createHarness();
+    expect(await service.connect("dingtalk", {})).toMatchObject({ status: "pendingQr", pollToken: "ding-poll" });
+    const results = await Promise.all([service.pollConnect("dingtalk", "ding-poll"), service.pollConnect("dingtalk", "ding-poll")]);
+    expect(results).toEqual([{ status: "connected", connectionId: "channel-dingtalk-local" }, { status: "connected", connectionId: "channel-dingtalk-local" }]);
+    await service.pollConnect("dingtalk", "ding-poll");
+    expect(patchCalls).toEqual([{ name: "dingtalk", patch: { enabled: true, clientId: "ding-app", clientSecret: "private-secret", allowFrom: ["*"] } }]);
+    expect(memmyAgentAdminClient.configureChannel).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(results)).not.toContain("private-secret");
+  });
+  it("does not activate a scan completed after disconnect", async () => {
+    const { service, memmyAgentAdminClient, patchCalls } = createHarness();
+    await service.connect("dingtalk", {});
+    let finish!: (value: any) => void;
+    vi.mocked(memmyAgentAdminClient.dingtalkLogin!).mockImplementation(async action => action === "poll" ? new Promise(resolve => { finish = resolve; }) : { status: "expired" });
+    const poll = service.pollConnect("dingtalk", "ding-poll");
+    await service.disconnect("dingtalk");
+    finish({ status: "connected", credentials: { clientId: "stale", clientSecret: "stale-secret" } });
+    expect(await poll).toMatchObject({ status: "expired" });
+    expect(patchCalls).toEqual([{ name: "dingtalk", patch: { enabled: false } }]);
+    expect(memmyAgentAdminClient.configureChannel).not.toHaveBeenCalled();
+  });
+  it("rejects tokens from previous scans and requires complete manual credentials", async () => {
+    const { service, patchCalls } = createHarness();
+    expect(await service.pollConnect("dingtalk", "unknown")).toMatchObject({ status: "expired" });
+    await expect(service.connect("dingtalk", { clientId: "partial" })).rejects.toThrow("clientSecret");
+    expect(patchCalls).toEqual([]);
+  });
+  it("forwards office actions independently from the bot connection", async () => {
+    const { service, memmyAgentAdminClient, patchCalls } = createHarness();
+    expect(await service.dingtalkOffice!("start", { reauthorize: true })).toMatchObject({ status: "ready" });
+    expect(memmyAgentAdminClient.dingtalkOffice).toHaveBeenCalledWith("start", { reauthorize: true });
+    expect(patchCalls).toEqual([]);
   });
 });

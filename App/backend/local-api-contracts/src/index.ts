@@ -1748,6 +1748,7 @@ export type ConnectChannelInput = z.infer<typeof ConnectChannelInputSchema>;
 export const ConnectChannelResponseSchema = z.object({
   status: ChannelStatusSchema,
   connectionId: z.string().min(1),
+  expiresAt: z.string().datetime().optional(),
   qrCodeDataUrl: z.string().min(1).optional(),
   pollToken: z.string().min(1).optional()
 });

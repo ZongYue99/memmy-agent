@@ -1,5 +1,6 @@
 /** Http memmy agent admin client module. */
 import {
+  OfficeIntegrationStateSchema, type OfficeIntegrationStartOptions,
   ChannelConnectionsResponseSchema,
   ChannelDefinitionsResponseSchema,
   ChannelStatusSchema
@@ -149,6 +150,17 @@ class HttpMemmyAgentAdminClient implements MemmyAgentAdminClient {
 
   async pollWeixinLogin(pollToken: string) {
     return this.request(`/api/channels/weixin/login/${encodeURIComponent(pollToken)}`, WeixinLoginResponseSchema);
+  }
+
+  async dingtalkLogin(action: "start" | "poll" | "cancel", pollToken?: string) {
+    return this.request(`/api/channels/dingtalk/login/${action}`, WeixinLoginResponseSchema.extend({
+      expiresAt: z.string().optional(), credentials: z.object({ clientId: z.string().min(1), clientSecret: z.string().min(1) }).optional()
+    }), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pollToken }) });
+  }
+
+  async dingtalkOffice(action: "state" | "start" | "cancel" | "disable", options?: OfficeIntegrationStartOptions) {
+    return this.request(`/api/channels/dingtalk/office/${action}`, OfficeIntegrationStateSchema,
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(options ?? {}) });
   }
 
   async startFeishuLogin() {

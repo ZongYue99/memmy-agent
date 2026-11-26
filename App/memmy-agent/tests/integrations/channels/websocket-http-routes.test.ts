@@ -309,6 +309,23 @@ describe("WebSocket HTTP route helpers", () => {
     expect((channel as WebSocketChannel).runtimeToolNames?.()).toEqual(["exec", "read_file"]);
   });
 
+  it("protects DingTalk registration and office endpoints with token and POST checks", async () => {
+    const channel = makeChannel();
+    const headers = withApiToken(channel);
+    const admin = { dingtalkLogin: vi.fn(async () => ({ status: "pendingQr", pollToken: "ding" })),
+      dingtalkOffice: vi.fn(async () => ({ provider: "dingtalk", status: "authorizing", cliName: "dws" })) };
+    channel.setChannelAdmin(admin as any);
+    const path = "/api/channels/dingtalk/office/start";
+    expect((await channel.dispatchHttp(localConnection, { path, method: "POST", headers: {}, body: "{}" }))?.status).toBe(401);
+    expect((await channel.dispatchHttp(localConnection, { path, method: "GET", headers }))?.status).toBe(405);
+    const result = await channel.dispatchHttp(localConnection, { path, method: "POST", headers, body: JSON.stringify({ reauthorize: true }) });
+    expect(responseJson(result!)).toMatchObject({ status: "authorizing" });
+    expect(admin.dingtalkOffice).toHaveBeenCalledWith("start", { reauthorize: true });
+    const login = await channel.dispatchHttp(localConnection, { path: "/api/channels/dingtalk/login/poll", method: "POST", headers, body: JSON.stringify({ pollToken: "ding" }) });
+    expect(responseJson(login!)).toEqual({ status: "pendingQr", pollToken: "ding" });
+    expect(admin.dingtalkLogin).toHaveBeenCalledWith("poll", "ding");
+  });
+
   it("routes channel admin HTTP requests to the injected admin API", async () => {
     const channel = makeChannel();
     const headers = withApiToken(channel);
