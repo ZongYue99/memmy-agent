@@ -11,9 +11,17 @@ import {
 import { ContextBuilder } from "../../../src/core/agent-runtime/context.js";
 
 const mock = vi.hoisted(() => ({
+  accountId: "first-account",
   instances: [] as any[],
   binding: vi.fn(async () => ({ instructions: "" })),
 }));
+vi.mock("../../../src/config/loader.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../../src/config/loader.js")>();
+  return {
+    ...original,
+    loadConfig: () => ({ app: { userId: mock.accountId }, channels: { modelExtra: {} } }),
+  };
+});
 vi.mock("../../../src/integrations/office/office-integrations.js", () => ({
   OfficeIntegrations: class {
     dispose = vi.fn(async () => undefined);
@@ -28,6 +36,7 @@ afterEach(async () => {
   await disposeOfficeRuntime();
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
   mock.instances = [];
+  mock.accountId = "first-account";
   mock.binding.mockReset();
   mock.binding.mockResolvedValue({ instructions: "" });
   vi.unstubAllEnvs();
@@ -83,5 +92,21 @@ it("does not let a late binding refresh restore disabled capabilities", async ()
   await refreshOfficeInstructions();
   finish({ instructions: "stale-account" });
   await old;
+  expect(officeInstructions()).toBe("");
+});
+
+it("isolates office credentials when users switch within the same runtime directory", async () => {
+  await root();
+  const previous = officeRuntime();
+  const firstDirectory = mock.instances[0].options.getStateDirectory();
+  mock.binding.mockResolvedValue({ instructions: "first-account-authorization" });
+  await refreshOfficeInstructions();
+  mock.accountId = "second-account";
+  expect(officeInstructions()).toBe("");
+  officeRuntime();
+  const secondDirectory = mock.instances[1].options.getStateDirectory();
+  expect(firstDirectory).not.toBe(secondDirectory);
+  expect(firstDirectory).not.toContain("first-account");
+  expect(previous.dispose).toHaveBeenCalledOnce();
   expect(officeInstructions()).toBe("");
 });

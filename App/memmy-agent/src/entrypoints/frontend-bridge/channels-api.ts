@@ -137,13 +137,18 @@ export function createChannelAdmin(
   options: ChannelAdminOptions = {},
 ): ChannelAdminApi {
   const registration = new DingtalkRegistration(fetch, process.env.MEMMY_DINGTALK_REGISTRATION_SOURCE);
+  let registrationOwner: string | undefined;
+  const accountId = () => String(loadConfig().app.userId || "local-user");
   const loadChannelSection = options.loadChannelSection ?? loadRuntimeChannelSection;
 
   return {
     async dingtalkLogin(action, token) {
-      if (action === "cancel") { registration.cancel(); return { status: "expired" }; }
-      if (action === "start") return registration.start();
-      return registration.poll(token ?? "");
+      if (action === "cancel") { registrationOwner = undefined; registration.cancel(); return { status: "expired" }; }
+      const owner = accountId();
+      if (action === "start") registrationOwner = owner;
+      if (registrationOwner !== owner) { registration.cancel(); return { status: "expired" }; }
+      const result = action === "start" ? await registration.start() : await registration.poll(token ?? "");
+      return registrationOwner === owner && accountId() === owner ? result : { status: "expired" };
     },
     async dingtalkOffice(action, options) {
       const office = officeRuntime();

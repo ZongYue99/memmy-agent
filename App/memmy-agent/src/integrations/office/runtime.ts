@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { loadConfig } from "../../config/loader.js";
 import { getDataDir } from "../../config/paths.js";
@@ -6,8 +7,13 @@ import { OfficeIntegrations } from "./office-integrations.js";
 
 let refreshSequence = 0;
 let current: { root: string; service: OfficeIntegrations; instructions: string } | undefined;
+function officeStateRoot(): string {
+  const owner = String(loadConfig().app.userId || "local-user");
+  return path.join(getDataDir(), "office-users", createHash("sha256").update(owner).digest("hex"));
+}
+
 export function officeRuntime(): OfficeIntegrations {
-  const root = getDataDir();
+  const root = officeStateRoot();
   if (current?.root !== root) {
     if (current) void current.service.dispose();
     current = {
@@ -16,14 +22,16 @@ export function officeRuntime(): OfficeIntegrations {
       service: new OfficeIntegrations({
         getStateDirectory: () => root,
         getChannelConfig: (provider) =>
-          provider === "dingtalk" ? (loadConfig().channels.modelExtra.dingtalk ?? null) : null,
+          provider === "dingtalk" && officeStateRoot() === root
+            ? (loadConfig().channels.modelExtra.dingtalk ?? null)
+            : null,
       }),
     };
   }
   return current.service;
 }
 export async function refreshOfficeInstructions(): Promise<void> {
-  if (!current && !fs.existsSync(path.join(getDataDir(), "office-integrations"))) return;
+  if (!current && !fs.existsSync(path.join(officeStateRoot(), "office-integrations"))) return;
   const service = officeRuntime();
   const snapshot = current!;
   const sequence = ++refreshSequence;
@@ -33,7 +41,7 @@ export async function refreshOfficeInstructions(): Promise<void> {
     snapshot.instructions = binding.instructions;
 }
 export function officeInstructions(): string {
-  return current && current.root === getDataDir() ? current.instructions : "";
+  return current && current.root === officeStateRoot() ? current.instructions : "";
 }
 export async function disposeOfficeRuntime(): Promise<void> {
   const service = current?.service;
