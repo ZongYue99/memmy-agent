@@ -93,7 +93,7 @@ it("cancels when closed and ignores a late poll result", async () => {
   expect(onClose).toHaveBeenCalledOnce();
   expect(client.disconnect).toHaveBeenCalledExactlyOnceWith("wecom");
   await act(async () => finish({ status: "connected" }));
-  expect(onChanged).not.toHaveBeenCalled();
+  expect(onChanged).toHaveBeenCalledOnce();
 });
 it("renews an expired QR", async () => {
   vi.mocked(client.pollConnect).mockResolvedValueOnce({ status: "expired" });

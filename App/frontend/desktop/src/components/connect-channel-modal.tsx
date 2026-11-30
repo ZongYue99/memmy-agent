@@ -188,7 +188,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
     requestSequence.current += 1;
     const currentPhase = phaseRef.current;
     if (autoQrProvider && (currentPhase === "starting" || currentPhase === "pendingQr")) {
-      void props.client.disconnect(provider).catch(() => undefined);
+      void props.client.disconnect(provider).then(() => props.onChanged()).catch(() => undefined);
     }
     const shouldReportCancel =
       inFlightConnectRef.current && (currentPhase === "starting" || currentPhase === "pendingQr");

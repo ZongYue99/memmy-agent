@@ -80,6 +80,21 @@ describe("WeCom full runtime integration review", () => {
     expect(new ChannelManager(loadConfig(configPath), new MessageBus()).channelSection("wecom").enabled).toBe(false);
     await admin.stop("wecom");
     expect(target.peer().readyState).toBe(3);
+    expect(manager.channelSection("wecom")).toMatchObject({ enabled: false, botId: "bot", secret: "secret" });
+    expect(admin.status().connections.some(connection => connection.provider === "wecom")).toBe(false);
+    await admin.stop("wecom");
+    expect(admin.status().connections.some(connection => connection.provider === "wecom")).toBe(false);
+  });
+
+  it("clears enabled runtime state when reloading disabled channel configuration", async () => {
+    const manager = new ChannelManager({ channels: { wecom: { enabled: true, botId: "bot", secret: "secret" } } }, new MessageBus());
+    managers.push(manager);
+    const target = transport(manager.bus);
+    vi.spyOn(manager, "buildChannel").mockReturnValue(target.channel);
+    await manager.configureChannel("wecom", { enabled: true, botId: "bot", secret: "secret" });
+    const admin = createChannelAdmin(manager, { loadChannelSection: () => ({ enabled: false, botId: "bot", secret: "secret" }) });
+    expect(await admin.configure("wecom")).toEqual({ status: "disabled", running: false });
+    expect(admin.status().connections.some(connection => connection.provider === "wecom")).toBe(false);
   });
 
   it("delivers queued replies when WeCom is the first channel enabled after startup", async () => {

@@ -27,6 +27,10 @@ class FakeManager {
     return this.sections[name] ?? null;
   }
 
+  setChannelSection(name: string, section: Record<string, any>): void {
+    this.sections[name] = section;
+  }
+
   getChannel(name: string): BaseChannel | null {
     return this.channels[name] ?? null;
   }

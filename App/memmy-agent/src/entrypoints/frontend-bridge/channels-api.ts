@@ -206,6 +206,7 @@ export function createChannelAdmin(
     async configure(runtimeChannel) {
       const section = loadChannelSection(runtimeChannel);
       if (!section || !section.enabled) {
+        manager.setChannelSection(runtimeChannel, { ...section, enabled: false });
         await manager.stopChannelByName(runtimeChannel);
         return { status: "disabled", running: false };
       }
@@ -217,6 +218,8 @@ export function createChannelAdmin(
       if (runtimeChannel === "dingtalk" || runtimeChannel === "wecom") {
         delete owners[runtimeChannel]; registrations[runtimeChannel].cancel();
       }
+      // Status reads the manager's config, not the file updated by the desktop.
+      manager.setChannelSection(runtimeChannel, { ...manager.channelSection(runtimeChannel), enabled: false });
       await manager.stopChannelByName(runtimeChannel);
       return { status: "disabled", running: false };
     },

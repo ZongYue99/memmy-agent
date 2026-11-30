@@ -311,8 +311,8 @@ export class ChannelManager {
       normalized in channels.modelExtra
     ) {
       channels.modelExtra[normalized] = section;
-      return;
     }
+    // ChannelsConfig also exposes extension channels as direct properties.
     channels[normalized] = section;
   }
 
