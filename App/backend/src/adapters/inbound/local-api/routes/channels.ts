@@ -77,6 +77,13 @@ export function registerChannelRoutes(app: FastifyInstance, options: RegisterCha
     })
   );
 
+  app.post("/api/v1/channels/:provider/cancel", { preHandler: options.authenticateRuntimeToken },
+    withErrorEnvelope(async (request, reply) => {
+      const { provider } = ChannelProviderParamsSchema.parse(request.params);
+      if (!options.channels.cancelPendingConnect) throw Error("QR cancellation unavailable");
+      return reply.send(OkResponseSchema.parse(await options.channels.cancelPendingConnect(provider)));
+    }));
+
   app.post(
     "/api/v1/channels/:provider/disconnect",
     { preHandler: options.authenticateRuntimeToken },

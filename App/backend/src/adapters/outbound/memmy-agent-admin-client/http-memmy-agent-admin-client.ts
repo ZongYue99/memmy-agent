@@ -1,3 +1,4 @@
+import { ConnectChannelResponseSchema } from "@memmy/local-api-contracts";
 /** Http memmy agent admin client module. */
 import {
   OfficeIntegrationStateSchema, type OfficeIntegrationStartOptions,
@@ -152,10 +153,9 @@ class HttpMemmyAgentAdminClient implements MemmyAgentAdminClient {
     return this.request(`/api/channels/weixin/login/${encodeURIComponent(pollToken)}`, WeixinLoginResponseSchema);
   }
 
-  async wecomLogin(action: "start" | "poll" | "cancel", pollToken?: string) {
-    return this.request(`/api/channels/wecom/login/${action}`, WeixinLoginResponseSchema.extend({
-      expiresAt: z.string().optional(), credentials: z.object({ botId: z.string().min(1), secret: z.string().min(1) }).optional()
-    }), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pollToken }) });
+  async wecomLogin(action: "start" | "poll" | "cancel" | "disconnect", pollToken?: string, input?: import("@memmy/local-api-contracts").ConnectChannelInput) {
+    return this.request(`/api/channels/wecom/login/${action}`, ConnectChannelResponseSchema,
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pollToken, input }) });
   }
 
   async dingtalkLogin(action: "start" | "poll" | "cancel", pollToken?: string) {

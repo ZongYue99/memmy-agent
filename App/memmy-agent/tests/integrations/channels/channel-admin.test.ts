@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MessageBus } from "../../../src/core/runtime-messages/index.js";
 import { createChannelAdmin } from "../../../src/entrypoints/frontend-bridge/channels-api.js";
-import { WecomRegistration } from "../../../src/integrations/channels/wecom-registration.js";
 import { BaseChannel } from "../../../src/integrations/channels/base.js";
 
 class FakeManager {
@@ -101,36 +100,12 @@ describe("channel admin API", () => {
     );
   });
 
-  it("maps scanned WeCom credentials to runtime config and cancels the registration on stop", async () => {
-    const start = vi.spyOn(WecomRegistration.prototype, "start").mockResolvedValue({
-      status: "connected", pollToken: "scan", qrCodeDataUrl: "data:image/png;base64,qr",
-      expiresAt: new Date().toISOString(), credentials: { botId: "bot", botSecret: "secret" },
-    });
-    const cancel = vi.spyOn(WecomRegistration.prototype, "cancel");
-    try {
-      const admin = createChannelAdmin(new FakeManager() as any);
-      expect(await admin.wecomLogin("start")).toMatchObject({ credentials: { botId: "bot", secret: "secret" } });
-      await admin.stop("wecom");
-      expect(cancel).toHaveBeenCalledOnce();
-      expect(await admin.wecomLogin("poll", "scan")).toMatchObject({ status: "expired" });
-    } finally { start.mockRestore(); cancel.mockRestore(); }
-  });
-
-  it("exposes WeCom configuration and includes its connection status", async () => {
+  it("does not infer a WeCom connection from enabled credentials without a runtime record", async () => {
     const manager = new FakeManager();
-    const admin = createChannelAdmin(manager as any, {
-      loadChannelSection: () => ({ enabled: true, botId: "bot-id", secret: "secret", running: true }),
-    });
-    expect(admin.definitions().channels).toContainEqual(expect.objectContaining({
-      id: "wecom", runtimeChannel: "wecom", authKind: "qrCode", enabled: true,
-    }));
-    await admin.configure("wecom");
-    expect(admin.status().connections).toContainEqual(expect.objectContaining({
-      id: "channel-wecom-local", provider: "wecom", status: "connected",
-    }));
-    expect(JSON.stringify(admin.status())).not.toContain("secret");
-    await admin.stop("wecom");
-    expect(manager.stopped).toEqual(["wecom"]);
+    manager.sections.wecom = { enabled: true, botId: "bot", secret: "secret" };
+    const admin = createChannelAdmin(manager as any);
+    expect(admin.definitions().channels).toContainEqual(expect.objectContaining({ id: "wecom", authKind: "qrCode" }));
+    expect((await admin.status()).connections).toEqual([]);
   });
 
   it("connects Telegram from the latest loaded bot token", async () => {
@@ -150,13 +125,13 @@ describe("channel admin API", () => {
     expect(result).toEqual({ status: "connected", running: true });
   });
 
-  it("maps runtime status to product channel connections", () => {
+  it("maps runtime status to product channel connections", async () => {
     const manager = new FakeManager();
     manager.sections.feishu = { enabled: true, running: true };
     manager.sections.weixin = { enabled: true, running: false };
     const admin = createChannelAdmin(manager as any);
 
-    expect(admin.status().connections).toEqual([
+    expect((await admin.status()).connections).toEqual([
       expect.objectContaining({
         provider: "wechat",
         runtimeChannel: "weixin",

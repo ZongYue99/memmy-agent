@@ -27,6 +27,16 @@ describe("channels local api routes", () => {
     expect(dingtalkOffice).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps QR cancellation distinct from disconnect and requires the runtime token", async () => {
+    const cancelPendingConnect = vi.fn(async () => ({ ok: true }));
+    const disconnect = vi.fn(async () => ({ ok: true }));
+    app = createServer({ channels: { cancelPendingConnect, disconnect } });
+    expect((await app.inject({ method: "POST", url: "/api/v1/channels/wecom/cancel" })).statusCode).toBe(401);
+    expect((await injectJson("POST", "/api/v1/channels/wecom/cancel")).json()).toEqual({ ok: true });
+    expect(cancelPendingConnect).toHaveBeenCalledExactlyOnceWith("wecom");
+    expect(disconnect).not.toHaveBeenCalled();
+  });
+
   it("accepts WeCom credentials without stripping them at the API boundary", async () => {
     const connect = vi.fn(async () => ({ status: "starting", connectionId: "channel-wecom-local" }));
     app = createServer({ channels: { connect } });

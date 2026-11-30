@@ -335,10 +335,10 @@ describe("WebSocket HTTP route helpers", () => {
     expect((await channel.dispatchHttp(localConnection, { path, method: "POST", headers: {}, body: "{}" }))?.status).toBe(401);
     expect((await channel.dispatchHttp(localConnection, { path, method: "GET", headers }))?.status).toBe(405);
     expect((await channel.dispatchHttp(localConnection, { path: "/api/channels/wecom/login/poll", method: "POST", headers, body: "{}" }))?.status).toBe(400);
-    for (const action of ["start", "poll", "cancel"]) {
+    for (const action of ["start", "poll", "cancel", "disconnect"]) {
       const result = await channel.dispatchHttp(localConnection, { path: `/api/channels/wecom/login/${action}`, method: "POST", headers, body: JSON.stringify({ pollToken: "wecom" }) });
       expect(responseJson(result!)).toMatchObject({ status: "pendingQr" });
-      expect(admin.wecomLogin).toHaveBeenCalledWith(action, "wecom");
+      expect(admin.wecomLogin).toHaveBeenCalledWith(action, "wecom", {});
     }
   });
 

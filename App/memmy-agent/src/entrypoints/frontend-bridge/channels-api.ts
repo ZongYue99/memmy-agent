@@ -1,5 +1,6 @@
 import { OfficeIntegrationStartOptionsSchema } from "@memmy/local-api-contracts";
-import { WecomRegistration } from "../../integrations/channels/wecom-registration.js";
+import { WecomChannel } from "../../integrations/channels/wecom.js";
+import type { ConnectChannelInput, ConnectChannelResponse } from "@memmy/local-api-contracts";
 import { DingtalkRegistration } from "../../integrations/channels/dingtalk-registration.js";
 import { officeRuntime, refreshOfficeInstructions } from "../../integrations/office/runtime.js";
 import { ChannelManager } from "../../integrations/channels/manager.js";
@@ -39,11 +40,11 @@ export interface ChannelAdminOptions {
 }
 
 export interface ChannelAdminApi {
-  wecomLogin(action: "start" | "poll" | "cancel", token?: string): Promise<Record<string, any>>;
+  wecomLogin(action: "start" | "poll" | "cancel" | "disconnect", token?: string, input?: ConnectChannelInput): Promise<ConnectChannelResponse>;
   dingtalkLogin(action: "start" | "poll" | "cancel", token?: string): Promise<Record<string, any>>;
   dingtalkOffice(action: "state" | "start" | "cancel" | "disable", options?: unknown): Promise<import("@memmy/local-api-contracts").OfficeIntegrationState>;
   definitions(): { channels: ChannelDefinition[] };
-  status(): { connections: Array<Record<string, any>> };
+  status(): Promise<{ connections: Array<Record<string, any>> }>;
   configure(runtimeChannel: string): Promise<{ status: ChannelStatus; running: boolean }>;
   stop(runtimeChannel: string): Promise<{ status: ChannelStatus; running: boolean }>;
   startWeixinLogin(): Promise<Record<string, any>>;
@@ -140,7 +141,6 @@ export function createChannelAdmin(
 ): ChannelAdminApi {
   const registrations = {
     dingtalk: new DingtalkRegistration(fetch, process.env.MEMMY_DINGTALK_REGISTRATION_SOURCE),
-    wecom: new WecomRegistration(fetch),
   };
   const owners: Partial<Record<keyof typeof registrations, string>> = {};
   const accountId = () => String(loadConfig().app.userId || "local-user");
@@ -157,11 +157,24 @@ export function createChannelAdmin(
 
   return {
     dingtalkLogin: (action, token) => login("dingtalk", action, token),
-    async wecomLogin(action, token) {
-      const result = await login("wecom", action, token);
-      const credentials = "credentials" in result ? result.credentials : undefined;
-      return { ...result, credentials: credentials && "botId" in credentials
-        ? { botId: credentials.botId, secret: credentials.botSecret } : undefined };
+    async wecomLogin(action, token, input) {
+      let channel = manager.getChannel("wecom") as WecomChannel | null;
+      const expired: ConnectChannelResponse = { status: "expired", connectionId: "channel-wecom-local" };
+      if (action === "cancel") { await channel?.cancelPendingConnect(); return expired; }
+      if (!channel && action === "poll") return expired;
+      channel ??= manager.ensureChannelInstance("wecom", { ...loadChannelSection("wecom"), enabled: true }) as WecomChannel;
+      if (!channel) throw Error("WeCom runtime unavailable");
+      try {
+        if (action === "disconnect") {
+          await channel.disconnect();
+          await manager.stopChannelByName("wecom");
+          return { status: "disabled", connectionId: expired.connectionId };
+        }
+        return action === "start" ? await channel.connect(input) : await channel.pollConnect(token ?? "");
+      } finally {
+        manager.setChannelSection("wecom", channel.config);
+        if (channel.isRunning) manager.ensureOutboundDispatchStarted();
+      }
     },
     async dingtalkOffice(action, options) {
       const office = officeRuntime();
@@ -180,9 +193,14 @@ export function createChannelAdmin(
       };
     },
 
-    status() {
+    async status() {
+      const wecom = manager.getChannel("wecom") as WecomChannel | null;
+      const wecomConnections = wecom ? (await wecom.listConnections()).connections : [];
       const runtimeStatus = manager.getStatus();
       const connections = CHANNEL_DEFINITIONS.flatMap((definition) => {
+        if (definition.id === "wecom") {
+          return wecomConnections.map(connection => ({ ...connection }));
+        }
         const section = manager.channelSection(definition.runtimeChannel);
         const status = runtimeStatus[definition.runtimeChannel];
         if (!section?.enabled && !status?.enabled && !status?.running) return [];
@@ -215,7 +233,7 @@ export function createChannelAdmin(
     },
 
     async stop(runtimeChannel) {
-      if (runtimeChannel === "dingtalk" || runtimeChannel === "wecom") {
+      if (runtimeChannel === "dingtalk") {
         delete owners[runtimeChannel]; registrations[runtimeChannel].cancel();
       }
       // Status reads the manager's config, not the file updated by the desktop.

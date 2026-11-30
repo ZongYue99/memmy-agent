@@ -82,9 +82,11 @@ export function ToolsPage() {
       return undefined;
     }
 
-    const interval = window.setInterval(() => {
-      void toolsActions.refreshConnections(clients.integrations, clients.channels, dispatch);
-    }, CONNECTION_REFRESH_INTERVAL_MS);
+    const refresh = () => section === "channels"
+      ? toolsActions.refreshChannelConnections(clients.channels, dispatch)
+      : toolsActions.refreshConnections(clients.integrations, clients.channels, dispatch);
+    if (section === "channels") void refresh();
+    const interval = window.setInterval(() => void refresh(), CONNECTION_REFRESH_INTERVAL_MS);
 
     return () => window.clearInterval(interval);
   }, [clients, dispatch, section, state.tools.status]);
@@ -105,8 +107,12 @@ export function ToolsPage() {
       return;
     }
 
-    void toolsActions.refreshConnections(clients.integrations, clients.channels, dispatch);
-  }, [clients, dispatch]);
+    if (section === "channels" || state.tools.modal.kind === "channel") {
+      void toolsActions.refreshChannelConnections(clients.channels, dispatch);
+    } else {
+      void toolsActions.refreshConnections(clients.integrations, clients.channels, dispatch);
+    }
+  }, [clients, dispatch, section, state.tools.modal.kind]);
 
   const changeCatalogSearch = useCallback((value: string, target: "connections" | "channels" = "connections") => {
     setSearchBySection((current) => ({ ...current, [target]: value }));

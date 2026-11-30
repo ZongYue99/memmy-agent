@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { lookup as lookupMime } from "mime-types";
 import {
+  ConnectChannelInputSchema,
   ModelCapabilitySchema,
   ModelEndpointProtocolSchema,
 } from "@memmy/local-api-contracts";
@@ -2337,7 +2338,7 @@ export class WebSocketChannel extends BaseChannel {
         case "definitions":
           return httpJsonResponse(this.channelAdmin.definitions());
         case "status":
-          return httpJsonResponse(this.channelAdmin.status());
+          return httpJsonResponse(await this.channelAdmin.status());
         case "configure":
           return httpJsonResponse(await this.channelAdmin.configure(String(value ?? "")));
         case "stop":
@@ -3576,7 +3577,7 @@ export class WebSocketChannel extends BaseChannel {
     }
     if (got === "/webui/bootstrap") return this.handleBootstrap(connection, request);
     const dingLogin = got.match(/^\/api\/channels\/dingtalk\/login\/(start|poll|cancel)$/);
-    const wecomLogin = got.match(/^\/api\/channels\/wecom\/login\/(start|poll|cancel)$/);
+    const wecomLogin = got.match(/^\/api\/channels\/wecom\/login\/(start|poll|cancel|disconnect)$/);
     const dingOffice = got.match(/^\/api\/channels\/dingtalk\/office\/(state|start|cancel|disable)$/);
     if (dingLogin || wecomLogin || dingOffice) {
       if (!this.checkApiToken(request)) return httpError(401, "Unauthorized");
@@ -3587,7 +3588,7 @@ export class WebSocketChannel extends BaseChannel {
         if (!body || typeof body !== "object" || Array.isArray(body)) return httpError(400, "Invalid channel request");
         if ((dingLogin ?? wecomLogin)?.[1] === "poll" && (typeof body.pollToken !== "string" || !body.pollToken.trim())) return httpError(400, "pollToken is required");
         const result = wecomLogin
-          ? await this.channelAdmin.wecomLogin(wecomLogin[1] as "start" | "poll" | "cancel", body.pollToken)
+          ? await this.channelAdmin.wecomLogin(wecomLogin[1] as "start" | "poll" | "cancel" | "disconnect", body.pollToken, ConnectChannelInputSchema.parse(body.input ?? {}))
           : dingLogin
           ? await this.channelAdmin.dingtalkLogin(dingLogin[1] as "start" | "poll" | "cancel", body.pollToken)
           : await this.channelAdmin.dingtalkOffice(dingOffice![1] as "state" | "start" | "cancel" | "disable", body);

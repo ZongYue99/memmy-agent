@@ -131,6 +131,9 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
   const autoStartQr = useRef(true);
   const requestSequence = useRef(0);
   const polling = useRef(false);
+  const qrRefreshCount = useRef(0);
+  const replacingQr = useRef(false);
+  const [qrExpired, setQrExpired] = useState(false);
   const [phase, setPhase] = useState<ConnectChannelPhase>(() =>
     deriveInitialChannelPhase(props.connection, props.forcedPhase, props.forcedConnectResponse)
   );
@@ -181,13 +184,17 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
     if (props.open) {
       setChannelSetupMethod("scan");
       autoStartQr.current = true;
+      qrRefreshCount.current = 0;
+      setQrExpired(false);
     }
   }, [props.open, props.channel?.slug]);
 
   const handleClose = useCallback(() => {
     requestSequence.current += 1;
     const currentPhase = phaseRef.current;
-    if (autoQrProvider && (currentPhase === "starting" || currentPhase === "pendingQr")) {
+    if (provider === "wecom" && setupMethod === "scan" && currentPhase !== "connected") {
+      void props.client.cancelPendingConnect?.(provider).then(() => props.onChanged()).catch(() => undefined);
+    } else if (provider === "dingtalk" && (currentPhase === "starting" || currentPhase === "pendingQr")) {
       void props.client.disconnect(provider).then(() => props.onChanged()).catch(() => undefined);
     }
     const shouldReportCancel =
@@ -197,7 +204,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
       void reportChannelConnectCancelled(props.client, provider);
     }
     props.onClose();
-  }, [props, provider, autoQrProvider]);
+  }, [props, provider, setupMethod]);
 
   useEffect(() => {
     if (!props.open) {
@@ -237,6 +244,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
     if (provider === "dingtalk") autoStartOffice.current = true;
     inFlightConnectRef.current = true;
     setPhase("starting");
+    setQrExpired(false);
     setErrorMessage("");
 
     try {
@@ -261,6 +269,23 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
     }
   }, [credentials, setupMethod, props, provider, autoQrProvider, t]);
 
+  // MemMate replaces an expired QR at most three times while the dialog is open.
+  const replaceExpiredQr = useCallback(async () => {
+    if (replacingQr.current) return;
+    replacingQr.current = true;
+    try {
+      if (qrRefreshCount.current >= 3) {
+        setQrExpired(true);
+        setErrorMessage(officeT("expired"));
+        await props.client.cancelPendingConnect?.("wecom");
+        props.onChanged();
+        return;
+      }
+      qrRefreshCount.current += 1;
+      await handleConnect();
+    } finally { replacingQr.current = false; }
+  }, [handleConnect, officeT, props]);
+
   const handlePoll = useCallback(async () => {
     if (!provider || !connectResponse?.pollToken || polling.current) {
       return;
@@ -275,6 +300,10 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
     try {
       const response = await props.client.pollConnect(provider, connectResponse.pollToken);
       if (sequence !== requestSequence.current) return;
+      if (response.status === "expired" && provider === "wecom") {
+        await replaceExpiredQr();
+        return;
+      }
       if (response.status === "expired") setErrorMessage(officeT("expired"));
       applyConnectResponse({
         provider,
@@ -293,7 +322,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
       setErrorMessage(toErrorMessage(error));
       setPhase("error");
     } finally { polling.current = false; }
-  }, [connectResponse?.pollToken, props, provider, autoQrProvider, officeT]);
+  }, [connectResponse?.pollToken, props, provider, autoQrProvider, officeT, replaceExpiredQr]);
 
   const handleDisconnect = useCallback(async () => {
     if (!provider) {
@@ -319,10 +348,10 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
   }, [props, provider]);
 
   useEffect(() => {
-    if (!props.open || !autoQrProvider || phase !== "pendingQr") return;
-    const timer = window.setInterval(() => void handlePoll(), 3000);
+    if (!props.open || !autoQrProvider || phase !== "pendingQr" || qrExpired) return;
+    const timer = window.setInterval(() => void handlePoll(), provider === "wecom" ? 2500 : 3000);
     return () => window.clearInterval(timer);
-  }, [props.open, autoQrProvider, phase, handlePoll]);
+  }, [props.open, autoQrProvider, provider, phase, handlePoll, qrExpired]);
 
   useEffect(() => {
     if (props.open && autoQrProvider && phase === "idle" && setupMethod === "scan" && !props.forcedPhase && autoStartQr.current) {
@@ -338,14 +367,26 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
     }
   }, [provider, phase, officeSelected, office.run]);
 
+  useEffect(() => {
+    if (!props.open || provider !== "wecom" || phase !== "pendingQr" || qrExpired || !connectResponse?.expiresAt) return;
+    const timer = window.setTimeout(() => void replaceExpiredQr(), Math.max(0, Date.parse(connectResponse.expiresAt) - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [props.open, provider, phase, qrExpired, connectResponse?.expiresAt, replaceExpiredQr]);
+
   const changeSetupMethod = async (method: ChannelSetupMethod) => {
     requestSequence.current += 1;
+    qrRefreshCount.current = 0;
+    setQrExpired(false);
     setChannelSetupMethod(method);
     autoStartQr.current = method === "scan";
     if (autoQrProvider && provider) {
       inFlightConnectRef.current = false;
       setPhase("starting");
-      try { await props.client.disconnect(provider); setConnectResponse(undefined); setPhase("idle"); }
+      try {
+        if (provider === "wecom") await props.client.cancelPendingConnect?.(provider);
+        else await props.client.disconnect(provider);
+        setConnectResponse(undefined); setPhase("idle");
+      }
       catch (error) { setErrorMessage(toErrorMessage(error)); setPhase("error"); }
     }
   };
@@ -419,8 +460,9 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
             },
             t, officeT
           })}
+          {qrExpired ? <p role="alert" className="text-sm text-stone-500">{errorMessage}</p> : null}
           {autoQrProvider && setupMethod === "scan" && (phase === "starting" || phase === "pendingQr" || phase === "error") ? <button type="button" className="w-full text-xs text-stone-500" onClick={() => void changeSetupMethod("manual")}>{officeT("useManual", { name: props.channel.name })}</button> : null}
-          {autoQrProvider && setupMethod === "scan" && (phase === "pendingQr" || phase === "error") ? <button type="button" className="w-full text-xs text-action-sky" onClick={() => void handleConnect()}>{officeT("renew")}</button> : null}
+          {autoQrProvider && setupMethod === "scan" && (phase === "pendingQr" || phase === "error") ? <button type="button" className="w-full text-xs text-action-sky" onClick={() => { qrRefreshCount.current = 0; void handleConnect(); }}>{officeT("renew")}</button> : null}
           {provider === "dingtalk" ? <ImOfficePanel provider="dingtalk" name={props.channel.name} connected={phase === "connected"}
             checked={officeSelected} onCheckedChange={setOfficeSelected} state={office.states.dingtalk} busy={office.busyProvider === "dingtalk"}
             error={office.errors.dingtalk} onStart={(options) => void office.run("dingtalk", "start", options)}

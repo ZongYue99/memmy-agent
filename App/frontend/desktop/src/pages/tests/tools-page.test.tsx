@@ -76,7 +76,7 @@ describe("ToolsPageView", () => {
     const channelsHtml = renderView(initialToolsState, { section: "channels" });
     const catalog = getAllIntegrationMeta();
 
-    expect(catalog.filter((item) => item.isChannel)).toHaveLength(6);
+    expect(catalog.filter((item) => item.isChannel)).toHaveLength(7);
     expect(catalog.filter((item) => !item.isChannel)).toHaveLength(117);
     expect(html).not.toContain("Telegram");
     expect(html).not.toContain("WeChat");

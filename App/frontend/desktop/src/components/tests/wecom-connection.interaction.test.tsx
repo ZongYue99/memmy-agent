@@ -26,6 +26,7 @@ beforeEach(() => {
     listDefinitions: vi.fn(async () => ({ channels: [] })), listConnections: vi.fn(async () => ({ connections: [] })),
     connect: vi.fn(async () => pending),
     pollConnect: vi.fn(async () => ({ status: "connected", connectionId: "channel-wecom-local" })),
+    cancelPendingConnect: vi.fn(async () => undefined),
     disconnect: vi.fn(async () => undefined), reportConnectionEvent: vi.fn(async () => undefined),
   };
 });
@@ -54,7 +55,7 @@ it("cancels a delayed QR, submits manual credentials and follows authentication 
   vi.mocked(client.connect).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await render();
   await click("Already have a WeCom bot?");
-  expect(client.disconnect).toHaveBeenCalledExactlyOnceWith("wecom");
+  expect(client.cancelPendingConnect).toHaveBeenCalledExactlyOnceWith("wecom");
   await act(async () => finish(pending));
   expect(document.querySelector('img[src="data:image/png;base64,qr"]')).toBeNull();
   const inputs = document.querySelectorAll("input");
@@ -73,7 +74,7 @@ it("cancels a delayed QR, submits manual credentials and follows authentication 
   await render({ id: pending.connectionId, toolkit: "wecom", status: "connected" });
   expect(document.body.textContent).toContain("Manage WeCom");
   await click("Disconnect");
-  expect(client.disconnect).toHaveBeenCalledTimes(2);
+  expect(client.disconnect).toHaveBeenCalledOnce();
   expect(client.connect).toHaveBeenCalledTimes(2);
 });
 it("requires complete manual credentials and offers fallback when QR generation fails", async () => {
@@ -91,17 +92,21 @@ it("cancels when closed and ignores a late poll result", async () => {
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   await act(async () => (document.querySelector('[aria-label="Close"]') as HTMLButtonElement).click());
   expect(onClose).toHaveBeenCalledOnce();
-  expect(client.disconnect).toHaveBeenCalledExactlyOnceWith("wecom");
+  expect(client.cancelPendingConnect).toHaveBeenCalledExactlyOnceWith("wecom");
   await act(async () => finish({ status: "connected" }));
   expect(onChanged).toHaveBeenCalledOnce();
 });
-it("renews an expired QR", async () => {
-  vi.mocked(client.pollConnect).mockResolvedValueOnce({ status: "expired" });
+it("automatically replaces expired QR codes three times, then requires manual renewal", async () => {
+  vi.mocked(client.pollConnect).mockResolvedValue({ status: "expired" });
   await render();
-  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  for (let i = 0; i < 4; i++) await act(async () => vi.advanceTimersByTimeAsync(2500));
+  expect(client.connect).toHaveBeenCalledTimes(4);
   expect(document.body.textContent).toMatch(/expired/i);
+  expect(client.cancelPendingConnect).toHaveBeenCalledExactlyOnceWith("wecom");
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(client.connect).toHaveBeenCalledTimes(4);
   await click("Request new authorization");
-  expect(client.connect).toHaveBeenCalledTimes(2);
+  expect(client.connect).toHaveBeenCalledTimes(5);
 });
 it("does not register or reconnect when managing an existing bot", async () => {
   await render({ id: pending.connectionId, toolkit: "wecom", status: "connected" });

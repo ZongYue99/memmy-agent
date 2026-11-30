@@ -36,17 +36,17 @@ describe("http memmy-agent admin client", () => {
     expect(await client.dingtalkOffice!("start", { reauthorize: true })).toMatchObject({ authorizationStage: "permissions" });
   });
 
-  it("transports WeCom QR actions and validates the returned credentials", async () => {
+  it("transports WeCom gateway actions without returning credentials", async () => {
     const fetchFn = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const path = new URL(String(input)).pathname;
       if (path === "/webui/bootstrap") return Response.json({ token: "boot-token" });
       expect(init?.headers).toMatchObject({ authorization: "Bearer boot-token" });
       expect(path).toBe("/api/channels/wecom/login/poll");
       expect(JSON.parse(String(init?.body))).toEqual({ pollToken: "scan-token" });
-      return Response.json({ status: "connected", credentials: { botId: "bot", secret: "private-secret" } });
+      return Response.json({ status: "connected", connectionId: "channel-wecom-local" });
     });
     const client = createHttpMemmyAgentAdminClient({ fetchFn });
-    expect(await client.wecomLogin!("poll", "scan-token")).toMatchObject({ credentials: { botId: "bot", secret: "private-secret" } });
+    expect(await client.wecomLogin!("poll", "scan-token")).toEqual({ status: "connected", connectionId: "channel-wecom-local" });
   });
 
   it("starts, reads and stops an assist run, keeping the runtime's reason when it refuses", async () => {

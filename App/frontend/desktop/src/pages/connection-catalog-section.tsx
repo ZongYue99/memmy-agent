@@ -100,7 +100,8 @@ export function ConnectionCatalogSection(props: ConnectionCatalogSectionProps) {
           const action = manage ? t("settings.computerUse.extensionManage") : state === "expired" || state === "error" ? t("computerHistory.wechat.reconnectButton") : t("tools.connect.btn");
           const kind = item.surface === "channel" ? t("connections.catalog.chatChannel") : t("connections.catalog.appTool");
           const actionLabel = t("connections.catalog.label", { action: action, name: item.name, kind: kind });
-          const statusLabel = connectionStatusLabel(state, t);
+          const statusLabel = item.surface === "channel" && item.slug === "wecom" && state === "disconnected"
+            ? t("settings.computerUse.notConnected") : connectionStatusLabel(state, t);
           return (
             <article key={item.identity} className="plugin-marketplace-row" data-surface={item.surface} aria-label={`${item.name} · ${kind}`}>
               <button type="button" className="plugin-marketplace-summary" disabled={loading}

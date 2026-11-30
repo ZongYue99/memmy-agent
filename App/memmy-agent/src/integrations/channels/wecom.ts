@@ -4,12 +4,13 @@ import path from "node:path";
 import { OutboundMessage, type MessageBus } from "../../core/runtime-messages/index.js";
 import { getDataDir, getMediaDir } from "../../config/paths.js";
 import { BaseChannel } from "./base.js";
-import { WecomConnector, WecomReplyWriteError, type WecomConnectorOptions, type WecomInboundHandoff } from "./memmate-delivery/wecom-connector.js";
-import { guardedMessageFetch, withMessageDelivery } from "./memmate-delivery/desktop-message-tool-transport.js";
+import { WecomReplyWriteError, type WecomConnectorOptions, type WecomInboundHandoff } from "./memmate-delivery/wecom-connector.js";
 import { outboundMessage } from "./memmate-delivery/runtime-adapter.js";
 import { WecomDeliveryStore } from "./memmate-delivery/wecom-delivery-store.js";
-import type { ImInboundMessage, ImOutboundMessage } from "./memmate-delivery/im-gateway.js";
-import type { InboundMedia } from "./memmate-delivery/im-inbound-media.js";
+import { ImGateway, type ImInboundMessage, type ImOutboundMessage } from "./memmate-delivery/im-gateway.js";
+import { mutateRuntimeConfigSync } from "@memmy/migrations";
+import { getConfigPath, loadConfig } from "../../config/loader.js";
+import type { ChannelConnection, ConnectChannelInput } from "@memmy/local-api-contracts";
 
 export const WECOM_AVAILABLE = true;
 const WECOM_REPLY_WRITE_RETRY_DELAYS = [250, 1000, 3000];
@@ -24,56 +25,113 @@ export class WecomConfig {
   constructor(init: Partial<WecomConfig> = {}) { Object.assign(this, init); }
 }
 
-/** Runtime adaptation only; the WebSocket protocol and receipt state machine are MemMate's. */
+/** MemMate owns connection lifecycle; Memmy adapts config storage and agent messages. */
 export class WecomChannel extends BaseChannel {
   override name = "wecom";
   override displayName = "WeCom";
   declare config: WecomConfig;
-  private connector?: WecomConnector;
+  private readonly gateway: ImGateway;
+  connection?: ChannelConnection;
+  private readonly owner: string;
   private store?: WecomDeliveryStore;
   private generation = 0;
   private readonly snapshots = new Map<string, string>();
   private readonly pending = new Map<string, ImOutboundMessage>();
   private readonly sending = new Map<string, Promise<void>>();
   private readonly retries = new Map<string, { attempts: number; timer?: NodeJS.Timeout }>();
-
   static override defaultConfig(): Record<string, any> { return new WecomConfig(); }
   constructor(config: Partial<WecomConfig> = {}, bus?: MessageBus,
-    private readonly options: { createWebSocket?: WecomConnectorOptions["createWebSocket"]; dataDir?: string } = {}) {
+    private readonly options: { createWebSocket?: WecomConnectorOptions["createWebSocket"]; dataDir?: string; fetch?: typeof fetch } = {}) {
     super("wecom", new WecomConfig(config), bus);
+    this.owner = String(loadConfig().app.userId || "local-user");
+    this.gateway = new ImGateway({
+      createWecomWebSocket: options.createWebSocket, fetchFn: options.fetch,
+      stateDirectory: options.dataDir ?? getDataDir(),
+      loadConfig: () => {
+        this.assertOwner();
+        const section = loadConfig().channels as unknown as { wecom?: WecomConfig };
+        return section.wecom?.enabled ? { wecom: { botId: section.wecom.botId, botSecret: section.wecom.secret } } : {};
+      },
+      saveConfig: configs => {
+        this.assertOwner();
+        const credentials = configs.wecom;
+        mutateRuntimeConfigSync(getConfigPath(), current => {
+          const sections = (current.channels ??= {}) as Record<string, any>;
+          if (credentials) sections.wecom = { ...sections.wecom, enabled: true, botId: credentials.botId, secret: credentials.botSecret, allowFrom: sections.wecom?.allowFrom ?? ["*"] };
+          else delete sections.wecom;
+        });
+        this.config = credentials
+          ? new WecomConfig({ ...this.config, enabled: true, botId: credentials.botId, secret: credentials.botSecret, allowFrom: this.config.allowFrom.length ? this.config.allowFrom : ["*"] })
+          : new WecomConfig();
+      },
+      onWecomConfig: credentials => {
+        this.assertOwner();
+        if (this.config.botId !== credentials.botId || !this.store) {
+          this.pending.clear();
+          this.store = new WecomDeliveryStore(options.dataDir ?? getDataDir(), credentials.botId!);
+          for (const { key, message } of this.store.listPending()) this.pending.set(key, message);
+        }
+        Object.assign(this.config, { botId: credentials.botId, secret: credentials.botSecret });
+      },
+      wecomReplyStore: {
+        loadWecomReply: key => this.store?.loadWecomReply(key),
+        saveWecomReply: (key, reply) => {
+          this.assertOwner();
+          if (!this.store) throw Error("WeCom reply storage is unavailable.");
+          this.store.saveWecomReply(key, reply);
+        },
+      },
+      onStatus: connection => {
+        this.connection = connection;
+        this.running = connection.running;
+        this.lastError = connection.lastError ?? null;
+        if (this.running) this.resume();
+      },
+      onError: error => this.report(error),
+      admitWecomInbound: (message, handoff) => this.receive(message, handoff),
+    });
+    this.gateway.subscribeWecomReplyReady((_botId, target) => this.resume(
+      "turnKey" in target ? target.turnKey : undefined, "requestId" in target ? target.requestId : undefined));
+  }
+  private assertOwner(): void {
+    if (String(loadConfig().app.userId || "local-user") !== this.owner) throw Error("WeCom account changed. Reconnect with the current account.");
+  }
+  listConnections() { return this.gateway.listConnections(); }
+  private async syncConnection(): Promise<void> {
+    this.connection = (await this.gateway.listConnections()).connections.find(connection => connection.provider === "wecom");
+    this.running = this.connection?.running ?? false;
+    this.lastError = this.connection?.lastError ?? null;
+  }
+  async connect(input: ConnectChannelInput = {}) {
+    this.assertOwner();
+    try { return await this.gateway.connect("wecom", { botId: input.botId, botSecret: input.secret }); }
+    finally { await this.syncConnection(); }
+  }
+  async pollConnect(token: string) {
+    this.assertOwner();
+    try { return await this.gateway.pollConnect("wecom", token); }
+    finally { await this.syncConnection(); }
+  }
+  async cancelPendingConnect(): Promise<void> {
+    await this.gateway.cancelPendingConnect("wecom");
+    await this.syncConnection();
+  }
+  async disconnect(): Promise<void> {
+    this.assertOwner();
+    await this.gateway.disconnect("wecom");
+    await this.syncConnection();
   }
   override async start(): Promise<void> {
+    this.assertOwner();
     if (!this.config.botId || !this.config.secret) throw Error("WeCom requires Bot ID and Secret.");
-    const generation = ++this.generation;
-    this.store = new WecomDeliveryStore(this.options.dataDir ?? getDataDir(), this.config.botId);
-    for (const { key, message } of this.store.listPending()) this.pending.set(key, message);
-    const connector = new WecomConnector({ botId: this.config.botId, botSecret: this.config.secret },
-      (message, media, handoff) => this.receive(message, media, handoff), guardedMessageFetch(fetch, true), {
-        createWebSocket: this.options.createWebSocket,
-        replyStore: this.store,
-        onStatus: (status, error) => {
-          if (generation !== this.generation) return;
-          this.running = status === "connected";
-          this.lastError = error ?? null;
-          if (this.running) this.resume();
-        },
-        onStreamError: error => { if (generation === this.generation) this.report(error); },
-        onReplyReady: target => {
-          if (generation !== this.generation) return;
-          this.resume("turnKey" in target ? target.turnKey : undefined,
-            "requestId" in target ? target.requestId : undefined);
-        },
-      });
-    this.connector = connector;
-    try { await connector.start(); }
-    catch (error) { this.report(error); await connector.stop(); throw error; }
+    try { await this.gateway.connect("wecom", { botId: this.config.botId, botSecret: this.config.secret }, false); }
+    finally { await this.syncConnection(); }
   }
   override async stop(): Promise<void> {
-    ++this.generation; this.running = false;
+    ++this.generation; this.running = false; this.connection = undefined;
     for (const retry of this.retries.values()) if (retry.timer) clearTimeout(retry.timer);
     this.retries.clear(); this.snapshots.clear(); this.pending.clear(); this.sending.clear();
-    const connector = this.connector; this.connector = undefined;
-    await connector?.stop();
+    await this.gateway.stop();
   }
   private report(error: unknown): void { this.lastError = error instanceof Error ? error.message : String(error); }
   private key(message: OutboundMessage): string {
@@ -82,11 +140,7 @@ export class WecomChannel extends BaseChannel {
   override async send(message: OutboundMessage): Promise<void> {
     const outbound = outboundMessage(message);
     if (message.metadata?.agentProgress || !(message.metadata?.wecomReqId || message.metadata?.message_id || message.metadata?.turnId)) {
-      const connector = this.connector;
-      if (!connector) throw Error("WeCom is not connected.");
-      await withMessageDelivery({ assertCurrent: () => {
-        if (connector !== this.connector) throw Error("Message connector changed");
-      } }, () => connector.send(outbound));
+      await this.gateway.send(outbound, { assertCurrent: () => this.assertOwner() });
       return;
     }
     await this.deliver(this.key(message), outbound);
@@ -101,11 +155,7 @@ export class WecomChannel extends BaseChannel {
       await this.deliver(key, outbound);
       this.snapshots.delete(key);
     } else {
-      const connector = this.connector;
-      if (!connector) throw Error("WeCom is not connected.");
-      await withMessageDelivery({ assertCurrent: () => {
-        if (connector !== this.connector) throw Error("Message connector changed");
-      } }, () => connector.stream(outbound, key, false));
+      await this.gateway.sendStream(outbound, key, false, { assertCurrent: () => this.assertOwner() });
     }
   }
   private deliver(key: string, message: ImOutboundMessage): Promise<void> {
@@ -115,13 +165,13 @@ export class WecomChannel extends BaseChannel {
     const generation = this.generation;
     const run = async () => {
       try {
-        const connector = this.connector;
         const store = this.store;
-        if (!connector || !store) throw Error("WeCom is not connected.");
+        if (!store) throw Error("WeCom is not connected.");
         try { store.savePending(key, message); } catch (error) { throw new WecomReplyWriteError(error); }
-        await withMessageDelivery({ assertCurrent: () => {
-          if (generation !== this.generation || connector !== this.connector) throw Error("Message connector changed");
-        } }, () => connector.stream(message, key, true));
+        await this.gateway.sendStream(message, key, true, { assertCurrent: () => {
+          this.assertOwner();
+          if (generation !== this.generation) throw Error("Message connector changed");
+        } });
         store.removePending(key);
         this.pending.delete(key);
         this.lastError = null;
@@ -159,17 +209,20 @@ export class WecomChannel extends BaseChannel {
       void this.deliver(pendingKey, message).catch(() => {});
     }
   }
-  private async receive(message: ImInboundMessage, resolveMedia: (() => Promise<InboundMedia[]>) | undefined, handoff: WecomInboundHandoff): Promise<void> {
+  private async receive(message: ImInboundMessage, handoff: WecomInboundHandoff): Promise<void> {
     if (!handoff.isCurrent() || !this.isAllowed(message.senderId ?? "")) return;
+    const generation = this.generation;
     const media: string[] = [];
-    for (const item of await resolveMedia?.() ?? []) {
-      if (!handoff.isCurrent()) return;
+    for (const item of message.media ?? []) {
+      this.assertOwner();
+      if (generation !== this.generation || !handoff.isCurrent()) return;
       const filename = path.basename(item.name ?? "attachment").replace(/[\\/\0\r\n]/g, "_");
       const target = path.join(getMediaDir(this.name), `${randomUUID()}-${filename}`);
       await writeFile(target, Buffer.from(item.url.slice(item.url.indexOf(",") + 1), "base64"), { mode: 0o600 });
       media.push(target);
     }
-    if (!handoff.isCurrent()) return;
+    if (generation !== this.generation || !handoff.isCurrent()) return;
+    this.assertOwner();
     await this.handleMessage({ senderId: message.senderId, chatId: message.chatId, content: message.text, media,
       metadata: { ...message.metadata, message_id: message.messageId }, isDm: message.metadata?.chatType !== "group" });
     handoff.commit();

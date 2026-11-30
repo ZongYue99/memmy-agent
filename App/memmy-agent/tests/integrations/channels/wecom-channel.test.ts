@@ -39,6 +39,18 @@ describe("WeCom MemMate runtime adapter", () => {
     transport.options.onStatus("restarting", "disconnected");
     expect(current.running).toBe(false); expect(current.lastError).toBe("disconnected");
   });
+  it("acknowledges only after Memmy accepts the inbound message", async () => {
+    const current = await channel();
+    let finish!: () => void;
+    const admitted = vi.spyOn(current, "handleMessage").mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+    const commit = vi.fn();
+    const receiving = fixture.instances[0].inbound({ chatId: "user", senderId: "user", text: "hello", metadata: {} }, undefined, { isCurrent: () => true, commit });
+    await vi.waitFor(() => expect(admitted).toHaveBeenCalledOnce());
+    expect(commit).not.toHaveBeenCalled();
+    finish(); await receiving;
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
   it("retains the final while offline and resumes it when the socket reconnects", async () => {
     const current = await channel(); const transport = fixture.instances[0];
     transport.stream.mockRejectedValueOnce(Error("offline"));

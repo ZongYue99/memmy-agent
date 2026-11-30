@@ -137,15 +137,6 @@ const FORM_CHANNEL_CONNECT: Partial<Record<ChannelProvider, FormChannelConnectCo
       allowFrom: ["*"]
     })
   },
-  wecom: {
-    runtimeChannel: "wecom",
-    buildRuntimePatch: (input) => ({
-      enabled: true,
-      botId: requireNonEmptyString(input.botId ?? "", "botId"),
-      secret: requireNonEmptyString(input.secret ?? "", "secret"),
-      allowFrom: ["*"]
-    })
-  },
   discord: {
     runtimeChannel: "discord",
     buildRuntimePatch: (input) => ({
@@ -177,6 +168,7 @@ export interface ChannelService {
   listConnections(): Promise<ChannelConnectionsResponse>;
   connect(provider: ChannelProvider, input: ConnectChannelInput): Promise<ConnectChannelResponse>;
   pollConnect(provider: ChannelProvider, pollToken: string): Promise<ConnectChannelResponse>;
+  cancelPendingConnect?(provider: ChannelProvider): Promise<OkResponse>;
   disconnect(provider: ChannelProvider): Promise<OkResponse>;
   reportConnectionEvent(input: ReportIntegrationConnectionEventInput): Promise<OkResponse>;
 }
@@ -194,20 +186,19 @@ export interface CreateChannelServiceOptions {
 export function createChannelService(options: CreateChannelServiceOptions): ChannelService {
   const toolConnectionAnalytics = options.toolConnectionAnalytics ?? createToolConnectionAnalytics();
 
-  type BotProvider = "dingtalk" | "wecom";
+  type BotProvider = "dingtalk";
   const registrations: Record<BotProvider, {
     epoch: number; queue: Promise<unknown>; token?: string;
     poll?: { token: string; epoch: number; result: Promise<ConnectChannelResponse> };
   }> = {
     dingtalk: { epoch: 0, queue: Promise.resolve() },
-    wecom: { epoch: 0, queue: Promise.resolve() },
   };
   const expired = (provider: BotProvider) => parseConnectResponse(provider, "expired");
   const botLogin = (provider: BotProvider, action: "start" | "poll" | "cancel", token?: string) => {
     const client = options.memmyAgentAdminClient;
-    const login = provider === "wecom" ? client.wecomLogin : client.dingtalkLogin;
+    const login = client.dingtalkLogin;
     if (!login) throw new Error(`${provider} registration is unavailable. Restart the app.`);
-    return provider === "wecom" ? client.wecomLogin!(action, token) : client.dingtalkLogin!(action, token);
+    return client.dingtalkLogin!(action, token);
   };
   const queueRegistration = (provider: BotProvider, epoch: number, run: () => Promise<ConnectChannelResponse>) => {
     const state = registrations[provider];
@@ -237,12 +228,16 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
 
     async connect(provider, input) {
       try {
-        if (provider === "dingtalk" || provider === "wecom") {
+        if (provider === "wecom") {
+          if (!options.memmyAgentAdminClient.wecomLogin) throw Error("WeCom runtime unavailable");
+          return trackChannelConnectResponse(toolConnectionAnalytics, provider, await options.memmyAgentAdminClient.wecomLogin("start", undefined, input));
+        }
+        if (provider === "dingtalk") {
           const state = registrations[provider];
           const epoch = ++state.epoch; state.poll = undefined; state.token = undefined;
           await botLogin(provider, "cancel");
           if (epoch !== state.epoch) return expired(provider);
-          if (provider === "wecom" ? input.botId || input.secret : input.clientId || input.clientSecret) return trackChannelConnectResponse(toolConnectionAnalytics, provider, await activateBot(provider, epoch, input));
+          if (input.clientId || input.clientSecret) return trackChannelConnectResponse(toolConnectionAnalytics, provider, await activateBot(provider, epoch, input));
           await queueRegistration(provider, epoch, async () => {
             await options.memmyAgentAdminClient.stopChannel(provider);
             return expired(provider);
@@ -312,7 +307,11 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
     async pollConnect(provider, pollToken) {
       try {
         const normalizedPollToken = requireNonEmptyString(pollToken, "pollToken");
-        if (provider === "dingtalk" || provider === "wecom") {
+        if (provider === "wecom") {
+          if (!options.memmyAgentAdminClient.wecomLogin) throw Error("WeCom runtime unavailable");
+          return trackChannelConnectResponse(toolConnectionAnalytics, provider, await options.memmyAgentAdminClient.wecomLogin("poll", normalizedPollToken));
+        }
+        if (provider === "dingtalk") {
           const state = registrations[provider];
           if (state.token !== normalizedPollToken) return expired(provider);
           if (state.poll?.token === normalizedPollToken && state.poll.epoch === state.epoch) return state.poll.result;
@@ -374,9 +373,21 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
       }
     },
 
+    async cancelPendingConnect(provider) {
+      if (provider !== "wecom" || !options.memmyAgentAdminClient.wecomLogin) throw Error("QR cancellation unavailable");
+      await options.memmyAgentAdminClient.wecomLogin("cancel");
+      return { ok: true };
+    },
+
     async disconnect(provider) {
       try {
-        if (provider === "dingtalk" || provider === "wecom") {
+        if (provider === "wecom") {
+          if (!options.memmyAgentAdminClient.wecomLogin) throw Error("WeCom runtime unavailable");
+          await options.memmyAgentAdminClient.wecomLogin("disconnect");
+          toolConnectionAnalytics.trackConnection({ surface: "channel", toolkit: provider, event: "disconnected" });
+          return { ok: true };
+        }
+        if (provider === "dingtalk") {
           const state = registrations[provider];
           const epoch = ++state.epoch; state.poll = undefined; state.token = undefined;
           await botLogin(provider, "cancel");

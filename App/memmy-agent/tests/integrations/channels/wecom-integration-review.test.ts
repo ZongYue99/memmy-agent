@@ -52,10 +52,10 @@ afterEach(async () => {
   vi.restoreAllMocks(); vi.unstubAllEnvs();
   fs.rmSync(root, { recursive: true, force: true });
 });
-function transport(bus = new MessageBus(), config: Record<string, unknown> = {}) {
+function transport(bus = new MessageBus(), config: Record<string, unknown> = {}, fetcher?: typeof fetch) {
   let peer!: Peer;
   const channel = new WecomChannel({ botId: "bot", secret: "secret", allowFrom: ["employee"], ...config }, bus, {
-    dataDir: root, createWebSocket: () => (peer = new Peer()) as unknown as WebSocket,
+    dataDir: root, fetch: fetcher, createWebSocket: () => (peer = new Peer()) as unknown as WebSocket,
   });
   channels.push(channel);
   return { channel, peer: () => peer, bus };
@@ -74,16 +74,16 @@ describe("WeCom full runtime integration review", () => {
     const admin = createChannelAdmin(manager, { loadChannelSection: () => section });
     expect(await admin.configure("wecom")).toEqual({ status: "connected", running: true });
     expect(target.peer().frames[0]).toMatchObject({ cmd: "aibot_subscribe", body: { bot_id: "bot", secret: "secret" } });
-    expect(admin.status().connections).toContainEqual(expect.objectContaining({ provider: "wecom", status: "connected" }));
-    expect(JSON.stringify(admin.status())).not.toContain("secret");
+    expect((await admin.status()).connections).toContainEqual(expect.objectContaining({ provider: "wecom", status: "connected" }));
+    expect(JSON.stringify(await admin.status())).not.toContain("secret");
     await patchChannelConfigInMemmyConfig("wecom", { enabled: false }, configPath);
     expect(new ChannelManager(loadConfig(configPath), new MessageBus()).channelSection("wecom").enabled).toBe(false);
     await admin.stop("wecom");
     expect(target.peer().readyState).toBe(3);
     expect(manager.channelSection("wecom")).toMatchObject({ enabled: false, botId: "bot", secret: "secret" });
-    expect(admin.status().connections.some(connection => connection.provider === "wecom")).toBe(false);
+    expect((await admin.status()).connections.some(connection => connection.provider === "wecom")).toBe(false);
     await admin.stop("wecom");
-    expect(admin.status().connections.some(connection => connection.provider === "wecom")).toBe(false);
+    expect((await admin.status()).connections.some(connection => connection.provider === "wecom")).toBe(false);
   });
 
   it("clears enabled runtime state when reloading disabled channel configuration", async () => {
@@ -94,7 +94,85 @@ describe("WeCom full runtime integration review", () => {
     await manager.configureChannel("wecom", { enabled: true, botId: "bot", secret: "secret" });
     const admin = createChannelAdmin(manager, { loadChannelSection: () => ({ enabled: false, botId: "bot", secret: "secret" }) });
     expect(await admin.configure("wecom")).toEqual({ status: "disabled", running: false });
-    expect(admin.status().connections.some(connection => connection.provider === "wecom")).toBe(false);
+    expect((await admin.status()).connections.some(connection => connection.provider === "wecom")).toBe(false);
+  });
+
+  it("uses MemMate records for QR, cancellation, disconnect and cleared credentials", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: { scode: "code", auth_url: "https://work.weixin.qq.com/test" } }))
+      .mockResolvedValueOnce(Response.json({ data: { status: "success", bot_info: { botid: "scanned-bot", secret: "scanned-secret" } } }));
+    const manager = new ChannelManager({ channels: {} }, new MessageBus()); managers.push(manager);
+    const target = transport(manager.bus, { enabled: false, botId: "", secret: "", allowFrom: [] }, fetcher);
+    const build = vi.spyOn(manager, "buildChannel").mockReturnValue(target.channel);
+    const admin = createChannelAdmin(manager, { loadChannelSection: () => null });
+    const pending = await admin.wecomLogin("start");
+    expect(pending.status).toBe("pendingQr");
+    expect((await admin.status()).connections).toEqual([]);
+    const connected = await admin.wecomLogin("poll", pending.pollToken);
+    expect(connected.status).toBe("connected");
+    expect(JSON.stringify(connected)).not.toContain("scanned-secret");
+    expect((await admin.status()).connections).toContainEqual(expect.objectContaining({ provider: "wecom", status: "connected", running: true }));
+    expect((loadConfig().channels as any).wecom).toMatchObject({ enabled: true, botId: "scanned-bot", secret: "scanned-secret", allowFrom: ["*"] });
+    await admin.wecomLogin("cancel");
+    expect(target.channel.isRunning).toBe(true);
+    expect((await admin.wecomLogin("poll", pending.pollToken)).status).toBe("expired");
+    expect(build).toHaveBeenCalledOnce();
+    target.peer().receive("after-login");
+    expect((await manager.bus.consumeInbound()).content).toBe("after-login");
+    await admin.wecomLogin("disconnect");
+    expect((await admin.status()).connections).toEqual([]);
+    expect(manager.getChannel("wecom")).toBeNull();
+    expect((loadConfig().channels as any).wecom).toBeUndefined();
+  });
+
+  it("removes a stopped record immediately while replacement QR generation is still pending", async () => {
+    let finish!: (response: Response) => void;
+    const fetcher = vi.fn<typeof fetch>(() => new Promise(resolve => { finish = resolve; }));
+    const manager = new ChannelManager({ channels: {} }, new MessageBus()); managers.push(manager);
+    const target = transport(manager.bus, {}, fetcher);
+    vi.spyOn(manager, "buildChannel").mockReturnValue(target.channel);
+    await manager.configureChannel("wecom", { enabled: true, botId: "bot", secret: "secret" });
+    const admin = createChannelAdmin(manager);
+    const pending = admin.wecomLogin("start");
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    expect((await admin.status()).connections).toEqual([]);
+    finish(Response.json({ data: { scode: "new", auth_url: "https://work.weixin.qq.com/test" } }));
+    await pending;
+    await admin.wecomLogin("cancel");
+  });
+
+  it("discards a successful QR result received after cancellation", async () => {
+    let finish!: (value: Response) => void;
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: { scode: "code", auth_url: "https://work.weixin.qq.com/test" } }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const manager = new ChannelManager({ channels: {} }, new MessageBus()); managers.push(manager);
+    const target = transport(manager.bus, { enabled: false, botId: "", secret: "" }, fetcher);
+    vi.spyOn(manager, "buildChannel").mockReturnValue(target.channel);
+    const admin = createChannelAdmin(manager, { loadChannelSection: () => null });
+    const pending = await admin.wecomLogin("start");
+    const polling = admin.wecomLogin("poll", pending.pollToken);
+    await admin.wecomLogin("cancel");
+    finish(Response.json({ data: { status: "success", bot_info: { botid: "late", secret: "late" } } }));
+    expect((await polling).status).toBe("expired");
+    expect((await admin.status()).connections).toEqual([]);
+    expect((loadConfig().channels as any).wecom).toBeUndefined();
+    expect(target.channel.isRunning).toBe(false);
+  });
+
+  it.each([{ botId: "partial" }, { secret: "partial" }, { botId: " ", secret: "secret" }])("validates manual credentials in the copied gateway: %j", async input => {
+    const target = transport();
+    await expect(target.channel.connect(input)).rejects.toThrow(/botId|botSecret/);
+    expect(target.channel.connection).toBeUndefined();
+    expect((loadConfig().channels as any).wecom).toBeUndefined();
+  });
+
+  it("reports reconnection from the transport record rather than guessing from config", async () => {
+    const target = transport(); await target.channel.start();
+    target.peer().terminate();
+    expect(target.channel.connection).toMatchObject({ status: "restarting", running: false });
+    await target.channel.disconnect();
+    expect(target.channel.connection).toBeUndefined();
   });
 
   it("delivers queued replies when WeCom is the first channel enabled after startup", async () => {
