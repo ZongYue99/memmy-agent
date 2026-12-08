@@ -11,6 +11,7 @@ import {
 import { ContextBuilder } from "../../../src/core/agent-runtime/context.js";
 import { createChannelAdmin } from "../../../src/entrypoints/frontend-bridge/channels-api.js";
 import type { ChannelManager } from "../../../src/integrations/channels/manager.js";
+import { ChannelsConfig } from "../../../src/config/schema.js";
 
 const mock = vi.hoisted(() => ({
   accountId: "first-account",
@@ -22,7 +23,7 @@ vi.mock("../../../src/config/loader.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../src/config/loader.js")>();
   return {
     ...original,
-    loadConfig: () => ({ app: { userId: mock.accountId }, channels: { modelExtra: mock.channels } }),
+    loadConfig: () => ({ app: { userId: mock.accountId }, channels: new ChannelsConfig(mock.channels) }),
   };
 });
 vi.mock("../../../src/integrations/office/office-integrations.js", () => ({
@@ -83,6 +84,16 @@ it("reads the current WeCom bot credentials only within the owning employee runt
   expect(getChannelConfig("feishu")).toBeNull();
   mock.accountId = "second-account";
   expect(getChannelConfig("wecom")).toBeNull();
+});
+
+it("passes current bot credentials to Office when the saved modelExtra is stale", async () => {
+  await root();
+  mock.channels = {
+    modelExtra: {},
+    wecom: { enabled: true, botId: "connected-bot", secret: "connected-secret" },
+  };
+  officeRuntime();
+  expect(mock.instances[0].options.getChannelConfig("wecom")).toEqual(mock.channels.wecom);
 });
 
 it("exposes verified office CLI instructions to the agent, and removes them after disabling", async () => {

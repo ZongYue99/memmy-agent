@@ -39,6 +39,33 @@ function configFile(contents = ""): string {
 }
 
 describe("config schema validation", () => {
+  it.each([{}, { wecom: { botId: "old-bot", secret: "old-secret" } }])(
+    "loads current channel credentials despite a stale modelExtra snapshot: %j",
+    (modelExtra) => {
+      const wecom = { enabled: true, botId: "current-bot", secret: "current-secret" };
+      const dingtalk = { enabled: true, clientId: "ding-app", clientSecret: "ding-secret" };
+      const file = configFile(YAML.stringify({ channels: { modelExtra, wecom, dingtalk, sendProgress: false } }));
+
+      for (let cycle = 0; cycle < 3; cycle++) {
+        const config = loadConfig(file);
+        expect(config.channels.modelExtra).toEqual({ wecom, dingtalk });
+        expect(config.channels).toMatchObject({ wecom, dingtalk, sendProgress: false });
+        saveConfig(config, file);
+      }
+    },
+  );
+
+  it("does not restore a removed channel from the saved modelExtra snapshot", () => {
+    const file = configFile(YAML.stringify({ channels: {
+      modelExtra: { wecom: { enabled: true, botId: "removed-bot", secret: "removed-secret" } },
+    } }));
+    const config = loadConfig(file);
+    expect(config.channels.modelExtra).toEqual({});
+    expect(config.channels).not.toHaveProperty("wecom");
+    saveConfig(config, file);
+    expect(loadConfig(file).channels.modelExtra).toEqual({});
+  });
+
   it("serializes only providers with explicit connection settings", () => {
     const emptyProviders = new Config().toObject().providers;
     expect(emptyProviders).toEqual({});

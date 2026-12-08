@@ -137,6 +137,8 @@ export class ChannelsConfig extends Base {
   constructor(init: Dict = {}) {
     super();
     const known = new Set([
+      // Rebuild this derived map from channel fields instead of restoring a stale saved copy.
+      "modelExtra",
       "sendProgress",
       "sendToolHints",
       "showReasoning",
