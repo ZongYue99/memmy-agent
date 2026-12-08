@@ -219,6 +219,34 @@ describe("employee-scoped Office CLI lifecycle", () => {
     await expect.poll(() => f.calls.filter(call => call.args.includes("--no-wait")).length).toBe(2);
     await expect.poll(async () => (await service.getState("feishu")).status).toBe("partial");
   });
+  it.each([
+    { stderr: "Connection timed out", stdout: "", expected: "Connection timed out" },
+    { stderr: "", stdout: "Request failed: connection reset", expected: "Request failed: connection reset" },
+    { stderr: "Server unavailable", stdout: "Starting request", expected: "Server unavailable" },
+    { stderr: "Administrator must enable the CLI", stdout: "", expected: "Administrator must enable the CLI" },
+    { stderr: "", stdout: "", expected: "CLI command failed (1)" },
+    { stderr: "", stdout: JSON.stringify({ access_token: "private-token" }), expected: "CLI command failed (1)" },
+    { stderr: "Unstructured diagnostic", stdout: JSON.stringify({ error: { message: "Structured failure" } }), expected: "Structured failure" },
+  ])("preserves CLI error details without changing enterprise status: $expected", async ({ stderr, stdout, expected }) => {
+    const f = await fixture("wecom", async () => ({ code: 1, stdout, stderr }));
+    const service = f.make(); await service.start("wecom");
+    await expect.poll(async () => (await service.getState("wecom")).status).toBe("error");
+    expect((await service.getState("wecom")).lastError).toBe(expected);
+  });
+  it("sanitizes and bounds plain CLI diagnostics before returning or persisting them", async () => {
+    const f = await fixture("wecom", async () => ({ code: 1, stdout: "", stderr: "\u001b[31mRequest failed never-render-bot-secret access_token=private-token\u001b[0m " + "x".repeat(800) }));
+    const service = f.make(); await service.start("wecom");
+    await expect.poll(async () => (await service.getState("wecom")).status).toBe("error");
+    const state = await service.getState("wecom");
+    expect(state.lastError).toContain("Request failed *** access_token=***");
+    expect(state.lastError).toHaveLength(600);
+    expect(state.lastError).not.toMatch(/never-render|private-token|\u001b/);
+    await service.dispose();
+    const accounts = path.join(f.root, "office-integrations", "accounts", "wecom");
+    const [account] = await readdir(accounts);
+    const saved = JSON.parse(await readFile(path.join(accounts, account!, "integration.json"), "utf8"));
+    expect(saved.state.lastError).toBe(state.lastError);
+  });
   it("maps administrator denial without leaking a channel secret or claiming readiness", async () => {
     const f = await fixture("wecom", async () => ({ code: 1, stdout: JSON.stringify({ error: { message: "企业管理员未开通 never-render-bot-secret" } }), stderr: "" }));
     const service = f.make(); await service.start("wecom");

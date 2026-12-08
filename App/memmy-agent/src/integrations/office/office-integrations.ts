@@ -36,9 +36,16 @@ const cleanError = (value: string, config: OfficeChannelConfig) => {
   for (const secret of [config.appSecret, config.clientSecret, config.botSecret, config.secret]) if (secret) clean = clean.split(secret).join("***");
   return clean.replace(/((?:access[_-]?token|refresh[_-]?token|app[_-]?secret|client[_-]?secret|device[_-]?code|authorization)\s*[=:]\s*["']?)[^\s,"'}]+/gi, "$1***").slice(0, 600);
 };
-function errorOf(result: OfficeRunResult, config: OfficeChannelConfig) {
+class OfficeCliError extends Error {
+  constructor(message: string, readonly statusMessage: string) { super(message); }
+}
+function errorOf(result: OfficeRunResult, config: OfficeChannelConfig): OfficeCliError {
   const data = parseOfficeJson(result.stderr) ?? parseOfficeJson(result.stdout);
-  return cleanError(structuredString(data?.error ?? data, ["message", "errmsg", "error_description", "hint"]) ?? `CLI command failed (${result.code})`, config);
+  const message = structuredString(data?.error ?? data, ["message", "errmsg", "error_description", "hint"]);
+  // Do not expose an unrecognized JSON payload as an error message.
+  const plain = [result.stderr, result.stdout].find(output => output.trim() && parseOfficeJson(output) == null)?.trim();
+  const fallback = `CLI command failed (${result.code})`;
+  return new OfficeCliError(cleanError(message ?? plain ?? fallback, config), cleanError(message ?? fallback, config));
 }
 function capabilitiesWith(status: OfficeCapability["status"]): OfficeCapability[] { return capabilityIds.map(capability => ({ ...capability, status })); }
 const clearAuthorization = { authorizationUrl: undefined, authorizationUserCode: undefined, authorizationStage: undefined, qrCodeDataUrl: undefined };
@@ -166,7 +173,9 @@ export class OfficeIntegrations {
         return;
       }
       const lastError = cleanError(cause instanceof Error ? cause.message : String(cause), entry.config);
-      const status = /admin|administrator|企业.*开通|管理员|未开通|未开启|cli_not_enabled/i.test(lastError) ? "adminRequired" : "error";
+      // Plain diagnostics improve display only; retain the existing enterprise-status classification.
+      const statusMessage = cause instanceof OfficeCliError ? cause.statusMessage : lastError;
+      const status = /admin|administrator|企业.*开通|管理员|未开通|未开启|cli_not_enabled/i.test(statusMessage) ? "adminRequired" : "error";
       const preserve = entry.authorized && active(operation.before) && !operation.identityChanged && !operation.credentialsChanged;
       if (preserve) {
         const capabilities = operation.before.capabilities?.map(capability => capability.status === "available" || capability.status === "unknown" ? capability : { ...capability, status: status === "adminRequired" ? "adminRequired" as const : capability.status });
@@ -203,13 +212,13 @@ export class OfficeIntegrations {
       // Table output lets the official CLI own PAT confirmation and polling. JSON mode intentionally exits on PAT_PENDING.
       // Do not pass --yes: the platform's page must present and confirm the recommended grant set.
       const result = await this.command(entry, operation, ["auth", "login", "--device", "--no-browser", "--recommend", "--format", "table"], { watchAuthorization: true, timeoutMs: 32 * 60_000 });
-      if (result.code !== 0) throw new Error(errorOf(result, entry.config));
+      if (result.code !== 0) throw errorOf(result, entry.config);
       let data = parseOfficeJson(result.stdout);
       if (!structuredString(data, ["corp_id", "corpId"]) || !structuredString(data, ["user_id", "userId"])) {
         // This product-scoped current identity was just selected by this successful login (SaveLoginTokenData).
         // Read it once through the official CLI, then pin all subsequent checks and business calls to corp:user.
         const selected = await this.command(entry, operation, ["auth", "status", "--format", "json"]);
-        if (selected.code !== 0) throw new Error(errorOf(selected, entry.config));
+        if (selected.code !== 0) throw errorOf(selected, entry.config);
         data = parseOfficeJson(selected.stdout);
         if (data?.authenticated !== true || data?.token_valid !== true) throw new Error("DingTalk account authorization is incomplete. Try again");
       }
@@ -222,7 +231,7 @@ export class OfficeIntegrations {
       if (!botId || !secret) throw new Error("Connect a WeCom AI bot before enabling Office capabilities");
       // This is the official OpenClaw plugin's fixed-version same-bot adapter. No credential-file decryption.
       const result = await this.command(entry, operation, ["auth", "init", "--bot-id", botId, "--secret", secret], { timeoutMs: 120_000 });
-      if (result.code !== 0) throw new Error(errorOf(result, entry.config));
+      if (result.code !== 0) throw errorOf(result, entry.config);
       entry.accountId = botId;
     }
     if (operation.expirationTimer) clearTimeout(operation.expirationTimer);
@@ -235,17 +244,17 @@ export class OfficeIntegrations {
     if (!appId) throw new Error("Connect a Feishu bot before enabling Office capabilities");
     if (appSecret && !entry.profile) {
       const configured = await this.command(entry, operation, ["config", "init", "--app-id", appId, "--app-secret-stdin", "--brand", entry.config.domain === "lark" ? "lark" : "feishu", "--name", "memmate"], { stdin: appSecret + "\n" });
-      if (configured.code !== 0) throw new Error(errorOf(configured, entry.config));
+      if (configured.code !== 0) throw errorOf(configured, entry.config);
       entry.profile = "memmate";
     } else if (!entry.profile) throw new Error("Connect a Feishu bot before enabling Office capabilities");
     const request = await this.command(entry, operation, ["auth", "login", "--domain", "im,calendar,docs,drive,contact", "--scope", "im:message.send_as_user im:message", "--no-wait", "--json"]);
-    if (request.code !== 0) throw new Error(errorOf(request, entry.config));
+    if (request.code !== 0) throw errorOf(request, entry.config);
     const data = parseOfficeJson(request.stdout), device = structuredString(data, ["device_code"]), details = parseOfficeAuthorization("feishu", request.stdout), url = details.url;
     if (!device || !url) throw new Error("Feishu did not return a valid authorization URL");
     await this.setAuthorization(entry, operation, url, details);
     const completed = await this.command(entry, operation, ["auth", "login", "--device-code", device, "--json"], { timeoutMs: 16 * 60_000 });
     const result = parseOfficeJson(completed.stdout);
-    if (completed.code !== 0 && result?.event !== "authorization_complete") throw new Error(errorOf(completed, entry.config));
+    if (completed.code !== 0 && result?.event !== "authorization_complete") throw errorOf(completed, entry.config);
     entry.profile = "memmate";
     entry.accountId = structuredString(result, ["user_open_id", "open_id"]);
   }
@@ -255,7 +264,7 @@ export class OfficeIntegrations {
     let capabilities = capabilitiesWith("unknown");
     if (entry.provider === "feishu") {
       const result = await this.command(entry, operation, ["auth", "status", "--json", "--verify"]);
-      if (result.code !== 0) throw new Error(errorOf(result, entry.config));
+      if (result.code !== 0) throw errorOf(result, entry.config);
       const data = parseOfficeJson(result.stdout), user = data?.identities?.user;
       if (user?.verified !== true || user?.available !== true || !text(user.openId)) return false;
       if (data?.appId !== entry.config.appId) throw new Error("The authorized Feishu app differs from the current messaging connection");
@@ -271,7 +280,7 @@ export class OfficeIntegrations {
     } else if (entry.provider === "dingtalk") {
       if (!entry.profile?.includes(":")) return false;
       const result = await this.command(entry, operation, ["auth", "status", "--profile", entry.profile, "--format", "json"]);
-      if (result.code !== 0) throw new Error(errorOf(result, entry.config));
+      if (result.code !== 0) throw errorOf(result, entry.config);
       const data = parseOfficeJson(result.stdout);
       if (data?.authenticated !== true || data?.token_valid !== true || !text(data.user_id) || !text(data.corp_id)) return false;
       if (`${data.corp_id}:${data.user_id}` !== entry.profile) throw new Error("The DingTalk authorization account does not match. Authorize again");
@@ -285,9 +294,9 @@ export class OfficeIntegrations {
       const savedBotId = local.stdout.match(/^Bot ID:\s*(\S+)\s*$/m)?.[1];
       if (!savedBotId || savedBotId !== entry.config.botId) throw new Error("The WeCom Office bot differs from the messaging connection");
       const identity = await this.command(entry, operation, ["identity", "whoami"]);
-      if (identity.code !== 0) throw new Error(errorOf(identity, entry.config));
+      if (identity.code !== 0) throw errorOf(identity, entry.config);
       const data = parseOfficeJson(identity.stdout);
-      if (!data || data.error || (typeof data.errcode === "number" && data.errcode !== 0)) throw new Error(errorOf(identity, entry.config));
+      if (!data || data.error || (typeof data.errcode === "number" && data.errcode !== 0)) throw errorOf(identity, entry.config);
       const botId = structuredString(data, ["botid", "bot_id"]);
       if (botId && botId !== entry.config.botId) throw new Error("The WeCom Office bot differs from the messaging connection");
       accountLabel = structuredString(data, ["bot_name", "botName"]) ?? "Connected AI bot";
