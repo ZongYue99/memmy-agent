@@ -13,6 +13,12 @@ const STATUS_KEYS: Record<OfficeIntegrationState["status"], ImOfficeMessageKey> 
 const CAPABILITY_KEYS: Record<string, ImOfficeMessageKey> = {
   message: "capabilityMessages", messages: "capabilityMessages", im: "capabilityMessages", calendar: "capabilityCalendar", document: "capabilityDocuments", documents: "capabilityDocuments", docs: "capabilityDocuments"
 };
+const ERROR_KEYS = new Map<string, ImOfficeMessageKey>([
+  ["officeUnavailable", "unavailable"],
+  ["officeFailed", "failed"],
+  // Persisted Office states also contain this backend message.
+  ["Connect a WeCom AI bot before enabling Office capabilities", "wecomBotRequired"]
+]);
 
 export interface ImOfficePanelProps {
   provider: OfficeProvider;
@@ -34,6 +40,8 @@ export function ImOfficePanel(props: ImOfficePanelProps) {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [copyError, setCopyError] = useState(false);
   const state = props.state;
+  const error = props.error || state?.lastError;
+  const errorKey = error ? ERROR_KEYS.get(error) : undefined;
   const status = state?.status ?? "notInstalled";
   const ongoing = status === "installing" || status === "authorizing" || status === "checking";
   const enabled = status === "ready" || status === "partial";
@@ -87,6 +95,6 @@ export function ImOfficePanel(props: ImOfficePanelProps) {
       <details><summary>{t("wecomAuthorizationSteps")}</summary><p>{t("wecomAuthorizationPath")}</p><a href="https://open.work.weixin.qq.com/help2/pc/21676" target="_blank" rel="noreferrer">{t("officialGuide")}</a></details>
     </div> : null}
     <p className="im-office-tool">{t("tool", { name: cli })}{state?.version ? ` · ${state.version}` : ""}</p>
-    {props.error || state?.lastError ? <p className="im-office-error" role="alert">{props.error === "officeUnavailable" ? t("unavailable") : props.error === "officeFailed" ? t("failed") : props.error || state?.lastError}</p> : null}
+    {error ? <p className="im-office-error" role="alert">{errorKey ? t(errorKey) : error}</p> : null}
   </section>;
 }

@@ -62,6 +62,33 @@ describe.each(languages)("IM copy in %s", language => {
     expect(html).toContain(language === "en-US" ? "View authorization steps" : "查看授权步骤");
     if (language === "en-US") expect(html).not.toMatch(/\p{Script=Han}/u);
   });
+
+  it.each(["state", "request"])("localizes the missing WeCom bot error from %s", source => {
+    const error = "Connect a WeCom AI bot before enabling Office capabilities";
+    const html = renderToStaticMarkup(<I18nProvider language={language}><ImOfficePanel
+      provider="wecom" name={catalog.channel.wecom.name} connected checked busy={false}
+      state={{ provider: "wecom", status: "error", cliName: "wecom-cli", lastError: source === "state" ? error : undefined }}
+      error={source === "request" ? error : undefined}
+      onCheckedChange={vi.fn()} onStart={vi.fn()} onCancel={vi.fn()} onDisable={vi.fn()} onLater={vi.fn()}
+    /></I18nProvider>);
+    const expected = language === "en-US" ? error : "请先连接企业微信智能机器人，再启用办公能力。";
+    expect(html).toContain(`role="alert">${expected}</p>`);
+    if (language === "zh-CN") expect(html).not.toContain(error);
+  });
+
+  it.each([
+    ["officeUnavailable", "暂时无法准备办公能力，请稍后重试。", "Office setup is unavailable. Please try again later."],
+    ["officeFailed", "办公能力准备失败，请重试。", "Office setup failed. Please try again."],
+    ["Unexpected CLI failure", "Unexpected CLI failure", "Unexpected CLI failure"],
+  ])("preserves request error priority and fallback for %s", (error, zh, en) => {
+    const html = renderToStaticMarkup(<I18nProvider language={language}><ImOfficePanel
+      provider="wecom" name={catalog.channel.wecom.name} connected checked busy={false}
+      state={{ provider: "wecom", status: "error", cliName: "wecom-cli", lastError: "Connect a WeCom AI bot before enabling Office capabilities" }}
+      error={error}
+      onCheckedChange={vi.fn()} onStart={vi.fn()} onCancel={vi.fn()} onDisable={vi.fn()} onLater={vi.fn()}
+    /></I18nProvider>);
+    expect(html).toContain(`role="alert">${language === "en-US" ? en : zh}</p>`);
+  });
 });
 
 it("keeps both IM catalogs complete with matching placeholders and English text", () => {
