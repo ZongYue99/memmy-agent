@@ -12,6 +12,19 @@ afterEach(() => {
 });
 
 describe("channels-client", () => {
+  it.each(["state", "start", "cancel", "disable"] as const)("sends WeCom office %s through the authenticated local API", async action => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe(`${config.baseUrl}/api/v1/channels/wecom/office/${action}`);
+      expect(init?.headers).toMatchObject({ "x-memmy-local-token": "token" });
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({});
+      return jsonResponse({ provider: "wecom", status: "ready", cliName: "wecom-cli", secret: "never-render" });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await createHttpChannelsClient(config).wecomOffice!(action)).toEqual({ provider: "wecom", status: "ready", cliName: "wecom-cli" });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("waits for an old QR cancellation before opening a new scan", async () => {
     let finish!: (response: Response) => void;
     const calls: string[] = [];

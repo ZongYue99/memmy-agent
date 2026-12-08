@@ -27,6 +27,22 @@ describe("channels local api routes", () => {
     expect(dingtalkOffice).toHaveBeenCalledTimes(1);
   });
 
+  it("validates and protects WeCom office actions without exposing credentials", async () => {
+    const wecomOffice = vi.fn(async () => ({ provider: "wecom", status: "ready", cliName: "wecom-cli", botSecret: "never-render" }));
+    app = createServer({ channels: { wecomOffice } });
+    expect((await app.inject({ method: "POST", url: "/api/v1/channels/wecom/office/start", payload: {} })).statusCode).toBe(401);
+    for (const action of ["state", "start", "cancel", "disable"]) {
+      const response = await injectJson("POST", `/api/v1/channels/wecom/office/${action}`, {});
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ provider: "wecom", status: "ready", cliName: "wecom-cli" });
+      expect(wecomOffice).toHaveBeenLastCalledWith(action, {});
+    }
+    expect((await injectJson("POST", "/api/v1/channels/wecom/office/start", { executable: "/untrusted" })).statusCode).toBe(400);
+    expect((await injectJson("POST", "/api/v1/channels/wecom/office/execute", {})).statusCode).toBe(400);
+    expect((await injectJson("POST", "/api/v1/channels/feishu/office/start", {})).statusCode).toBe(400);
+    expect(wecomOffice).toHaveBeenCalledTimes(4);
+  });
+
   it("keeps QR cancellation distinct from disconnect and requires the runtime token", async () => {
     const cancelPendingConnect = vi.fn(async () => ({ ok: true }));
     const disconnect = vi.fn(async () => ({ ok: true }));

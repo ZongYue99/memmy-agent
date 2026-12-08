@@ -326,6 +326,23 @@ describe("WebSocket HTTP route helpers", () => {
     expect(admin.dingtalkLogin).toHaveBeenCalledWith("poll", "ding");
   });
 
+  it("protects and routes all WeCom office actions separately from messaging", async () => {
+    const channel = makeChannel();
+    const headers = withApiToken(channel);
+    const admin = { wecomOffice: vi.fn(async () => ({ provider: "wecom", status: "ready", cliName: "wecom-cli" })) };
+    channel.setChannelAdmin(admin as any);
+    const path = "/api/channels/wecom/office/start";
+    expect((await channel.dispatchHttp(localConnection, { path, method: "POST", headers: {}, body: "{}" }))?.status).toBe(401);
+    expect((await channel.dispatchHttp(localConnection, { path, method: "GET", headers }))?.status).toBe(405);
+    expect((await channel.dispatchHttp(localConnection, { path, method: "POST", headers, body: "[]" }))?.status).toBe(400);
+    for (const action of ["state", "start", "cancel", "disable"]) {
+      const result = await channel.dispatchHttp(localConnection, { path: `/api/channels/wecom/office/${action}`, method: "POST", headers, body: "{}" });
+      expect(responseJson(result!)).toMatchObject({ provider: "wecom", status: "ready" });
+      expect(admin.wecomOffice).toHaveBeenLastCalledWith(action, {});
+    }
+    expect(admin.wecomOffice).toHaveBeenCalledTimes(4);
+  });
+
   it("protects and routes WeCom QR start, poll and cancellation", async () => {
     const channel = makeChannel();
     const headers = withApiToken(channel);

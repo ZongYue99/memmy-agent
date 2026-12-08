@@ -5,7 +5,7 @@ import { ImOfficePanel } from "./im-office-panel.js";
 import type { ImOfficeClient } from "../api/im-office-client.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { ChannelProvider, ConnectChannelInput, ConnectChannelResponse } from "@memmy/local-api-contracts";
+import type { ChannelProvider, ConnectChannelInput, ConnectChannelResponse, OfficeProvider, OfficeIntegrationStartOptions } from "@memmy/local-api-contracts";
 import type { ChannelsClient } from "../api/channels-client.js";
 import type { IntegrationConnection } from "../integrations/connection-state.js";
 import { IntegrationLogoBadge, type IntegrationMeta } from "../integrations/integration-meta.js";
@@ -119,12 +119,19 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
   const provider = toChannelProvider(props.channel?.slug);
   const autoQrProvider = provider === "dingtalk" || provider === "wecom";
   const { t: officeT } = useImOfficeTranslation();
-  const officeClient = useMemo<ImOfficeClient | null>(() => props.client.dingtalkOffice ? {
-    getState: () => props.client.dingtalkOffice!("state"),
-    start: (_provider, options) => props.client.dingtalkOffice!("start", options),
-    cancel: () => props.client.dingtalkOffice!("cancel"),
-    disable: () => props.client.dingtalkOffice!("disable"),
-  } : null, [props.client]);
+  const officeClient = useMemo<ImOfficeClient>(() => {
+    const run = (officeProvider: OfficeProvider, action: "state" | "start" | "cancel" | "disable", options?: OfficeIntegrationStartOptions) => {
+      const office = officeProvider === "wecom" ? props.client.wecomOffice : officeProvider === "dingtalk" ? props.client.dingtalkOffice : undefined;
+      if (!office) return Promise.reject(new Error("officeUnavailable"));
+      return office(action, options);
+    };
+    return {
+      getState: (provider) => run(provider, "state"),
+      start: (provider, options) => run(provider, "start", options),
+      cancel: (provider) => run(provider, "cancel"),
+      disable: (provider) => run(provider, "disable"),
+    };
+  }, [props.client]);
   const office = useImOffice(props.open ? provider : null, officeClient);
   const [officeSelected, setOfficeSelected] = useState(true);
   const autoStartOffice = useRef(false);
@@ -148,6 +155,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
 
   useEffect(() => {
     requestSequence.current += 1;
+    autoStartOffice.current = false;
     setPhase(deriveInitialChannelPhase(props.connection, props.forcedPhase, props.forcedConnectResponse));
     setActiveConnection(props.connection);
     setConnectResponse(props.forcedConnectResponse);
@@ -241,7 +249,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
     }
 
     const sequence = ++requestSequence.current;
-    if (provider === "dingtalk") autoStartOffice.current = true;
+    if (autoQrProvider) autoStartOffice.current = true;
     inFlightConnectRef.current = true;
     setPhase("starting");
     setQrExpired(false);
@@ -361,9 +369,9 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
   }, [props.open, autoQrProvider, phase, setupMethod, props.forcedPhase, handleConnect]);
 
   useEffect(() => {
-    if (provider === "dingtalk" && phase === "connected" && autoStartOffice.current) {
+    if ((provider === "dingtalk" || provider === "wecom") && phase === "connected" && autoStartOffice.current) {
       autoStartOffice.current = false;
-      if (officeSelected) void office.run("dingtalk", "start");
+      if (officeSelected) void office.run(provider, "start");
     }
   }, [provider, phase, officeSelected, office.run]);
 
@@ -463,10 +471,10 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
           {qrExpired ? <p role="alert" className="text-sm text-stone-500">{errorMessage}</p> : null}
           {autoQrProvider && setupMethod === "scan" && (phase === "starting" || phase === "pendingQr" || phase === "error") ? <button type="button" className="w-full text-xs text-stone-500" onClick={() => void changeSetupMethod("manual")}>{officeT("useManual", { name: props.channel.name })}</button> : null}
           {autoQrProvider && setupMethod === "scan" && (phase === "pendingQr" || phase === "error") ? <button type="button" className="w-full text-xs text-action-sky" onClick={() => { qrRefreshCount.current = 0; void handleConnect(); }}>{officeT("renew")}</button> : null}
-          {provider === "dingtalk" ? <ImOfficePanel provider="dingtalk" name={props.channel.name} connected={phase === "connected"}
-            checked={officeSelected} onCheckedChange={setOfficeSelected} state={office.states.dingtalk} busy={office.busyProvider === "dingtalk"}
-            error={office.errors.dingtalk} onStart={(options) => void office.run("dingtalk", "start", options)}
-            onCancel={() => void office.run("dingtalk", "cancel")} onDisable={() => void office.run("dingtalk", "disable")} onLater={handleClose} /> : null}
+          {provider === "dingtalk" || provider === "wecom" ? <ImOfficePanel provider={provider} name={props.channel.name} connected={phase === "connected"}
+            checked={officeSelected} onCheckedChange={setOfficeSelected} state={office.states[provider]} busy={office.busyProvider === provider}
+            error={office.errors[provider]} onStart={(options) => void office.run(provider, "start", options)}
+            onCancel={() => void office.run(provider, "cancel")} onDisable={() => void office.run(provider, "disable")} onLater={handleClose} /> : null}
         </div>
       </div>
     </div>

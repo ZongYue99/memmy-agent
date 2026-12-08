@@ -145,6 +145,28 @@ describe("employee-scoped Office CLI lifecycle", () => {
     expect((await service.getState("wecom")).capabilities?.every(capability => capability.status === "unknown")).toBe(true);
     expect(f.calls.some(call => call.args[0] === "identity")).toBe(true);
     expect(JSON.stringify(await service.getState("wecom"))).not.toContain("never-render");
+    const binding = await service.getEngineBinding();
+    expect(binding.commands).toHaveLength(1);
+    expect(binding.commands[0]!.provider).toBe("wecom");
+    const wrapper = await readFile(binding.commands[0]!.executable, "utf8");
+    expect(wrapper).toContain("WECOM_CLI_CONFIG_DIR");
+    expect(binding.instructions).toContain(binding.skillsDirectories[0]);
+    expect(binding.instructions).toContain("消息以机器人身份发送");
+    expect(binding.instructions + wrapper).not.toContain("never-render");
+    await service.disable("wecom");
+    expect((await service.getEngineBinding()).commands).toHaveLength(0);
+    await service.start("wecom");
+    await expect.poll(async () => (await service.getState("wecom")).status).toBe("ready");
+    expect(f.calls.filter(call => call.args.includes("init"))).toHaveLength(1);
+    await service.dispose();
+    const restored = f.make();
+    await expect.poll(async () => (await restored.getState("wecom")).status).toBe("ready");
+    expect((await restored.getEngineBinding()).commands).toHaveLength(1);
+    expect(f.calls.filter(call => call.args.includes("init"))).toHaveLength(1);
+    f.setChannel({ botId: "different-bot", secret: "different-secret" });
+    await restored.start("wecom");
+    await expect.poll(async () => (await restored.getState("wecom")).status).toBe("error");
+    expect((await restored.getEngineBinding()).commands).toHaveLength(0);
   });
   it("waits for a cancelled CLI process, ignores its late completion, and retains recoverable authorization state", async () => {
     let entered!: () => void; const waiting = new Promise<void>(resolve => entered = resolve);
@@ -332,7 +354,7 @@ describe("CLI installation and process isolation", () => {
       await expect(runOfficeProcess(process.execPath, ["-e", launcher], { cwd: root, env: process.env, signal: controller.signal, onOutput(_stream, chunk) { nativePid = Number(chunk.trim()); if (nativePid) controller.abort(); } })).rejects.toThrow("cancelled");
       expect(nativePid).toBeGreaterThan(0);
       await expect.poll(() => { try { process.kill(nativePid, 0); return false; } catch { return true; } }).toBe(true);
-    } finally { if (nativePid) try { process.kill(nativePid, "SIGKILL"); } catch {} }
+    } finally { if (nativePid) try { process.kill(nativePid, "SIGKILL"); } catch { /* The cancellation should already have stopped this child. */ } }
   }, 8_000);
   it("parses both supported DingTalk presentation formats and prefers the complete URL", () => {
     const manual = "https://login.dingtalk.com/oauth/device", complete = manual + "?user_code=ABCD1234";

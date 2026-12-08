@@ -22,8 +22,8 @@ export function officeRuntime(): OfficeIntegrations {
       service: new OfficeIntegrations({
         getStateDirectory: () => root,
         getChannelConfig: (provider) =>
-          provider === "dingtalk" && officeStateRoot() === root
-            ? (loadConfig().channels.modelExtra.dingtalk ?? null)
+          (provider === "dingtalk" || provider === "wecom") && officeStateRoot() === root
+            ? (loadConfig().channels.modelExtra[provider] ?? null)
             : null,
       }),
     };

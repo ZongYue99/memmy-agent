@@ -25,6 +25,7 @@ function createHarness() {
     wecomLogin: vi.fn(async (action, _token, input) => ({ connectionId: "channel-wecom-local", ...(action === "start" && !input?.botId ? { status: "pendingQr" as const, pollToken: "wecom-poll", qrCodeDataUrl: "data:image/png;base64,wecom" } : { status: action === "disconnect" ? "disabled" as const : action === "cancel" ? "expired" as const : "connected" as const }) })),
     dingtalkLogin: vi.fn(async (action) => action === "start" ? { status: "pendingQr", pollToken: "ding-poll", qrCodeDataUrl: "data:image/png;base64,ding" } : action === "poll" ? { status: "connected", credentials: { clientId: "ding-app", clientSecret: "private-secret" } } : { status: "expired" }),
     dingtalkOffice: vi.fn(async () => ({ provider: "dingtalk", status: "ready", cliName: "dws" })),
+    wecomOffice: vi.fn(async () => ({ provider: "wecom", status: "ready", cliName: "wecom-cli" })),
     getChannelDefinitions: vi.fn(async () => ({ channels: [] })),
     getChannelConnections: vi.fn(async () => ({ connections: [] })),
     configureChannel: vi.fn(async () => ({ status: "connected", running: true })),
@@ -326,6 +327,18 @@ describe("DingTalk registration activation", () => {
 });
 
 describe("WeCom MemMate gateway boundary", () => {
+  it("forwards office actions without changing messaging credentials", async () => {
+    const { service, memmyAgentAdminClient, patchCalls } = createHarness();
+    for (const action of ["state", "start", "cancel", "disable"] as const) {
+      expect(await service.wecomOffice!(action)).toMatchObject({ provider: "wecom", status: "ready" });
+      expect(memmyAgentAdminClient.wecomOffice).toHaveBeenLastCalledWith(action, {});
+    }
+    await expect(service.wecomOffice!("start", { executable: "/untrusted" } as any)).rejects.toThrow();
+    expect(memmyAgentAdminClient.wecomOffice).toHaveBeenCalledTimes(4);
+    expect(memmyAgentAdminClient.wecomLogin).not.toHaveBeenCalled();
+    expect(patchCalls).toEqual([]);
+  });
+
   it("forwards scan, poll and cancellation without receiving or saving credentials", async () => {
     const { service, memmyAgentAdminClient, patchCalls } = createHarness();
     expect(await service.connect("wecom", {})).toMatchObject({ status: "pendingQr", pollToken: "wecom-poll" });

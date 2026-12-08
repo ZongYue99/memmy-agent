@@ -164,6 +164,7 @@ const LOCAL_CHANNEL_CONNECT: Partial<Record<ChannelProvider, { runtimeChannel: C
 
 export interface ChannelService {
   dingtalkOffice?(action: "state" | "start" | "cancel" | "disable", options?: OfficeIntegrationStartOptions): Promise<OfficeIntegrationState>;
+  wecomOffice?(action: "state" | "start" | "cancel" | "disable", options?: OfficeIntegrationStartOptions): Promise<OfficeIntegrationState>;
   listDefinitions(): Promise<ChannelDefinitionsResponse>;
   listConnections(): Promise<ChannelConnectionsResponse>;
   connect(provider: ChannelProvider, input: ConnectChannelInput): Promise<ConnectChannelResponse>;
@@ -214,6 +215,10 @@ export function createChannelService(options: CreateChannelServiceOptions): Chan
   });
 
   return {
+    async wecomOffice(action, input) {
+      if (!options.memmyAgentAdminClient.wecomOffice) throw new Error("WeCom office integration is unavailable. Restart the app.");
+      return options.memmyAgentAdminClient.wecomOffice(action, OfficeIntegrationStartOptionsSchema.parse(input ?? {}));
+    },
     async dingtalkOffice(action, input) {
       if (!options.memmyAgentAdminClient.dingtalkOffice) throw new Error("DingTalk office integration is unavailable. Restart the app.");
       return options.memmyAgentAdminClient.dingtalkOffice(action, OfficeIntegrationStartOptionsSchema.parse(input ?? {}));

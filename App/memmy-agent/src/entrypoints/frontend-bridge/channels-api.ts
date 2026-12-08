@@ -43,6 +43,7 @@ export interface ChannelAdminApi {
   wecomLogin(action: "start" | "poll" | "cancel" | "disconnect", token?: string, input?: ConnectChannelInput): Promise<ConnectChannelResponse>;
   dingtalkLogin(action: "start" | "poll" | "cancel", token?: string): Promise<Record<string, any>>;
   dingtalkOffice(action: "state" | "start" | "cancel" | "disable", options?: unknown): Promise<import("@memmy/local-api-contracts").OfficeIntegrationState>;
+  wecomOffice(action: "state" | "start" | "cancel" | "disable", options?: unknown): Promise<import("@memmy/local-api-contracts").OfficeIntegrationState>;
   definitions(): { channels: ChannelDefinition[] };
   status(): Promise<{ connections: Array<Record<string, any>> }>;
   configure(runtimeChannel: string): Promise<{ status: ChannelStatus; running: boolean }>;
@@ -181,6 +182,14 @@ export function createChannelAdmin(
       const state = action === "state" ? await office.getState("dingtalk")
         : action === "start" ? await office.start("dingtalk", OfficeIntegrationStartOptionsSchema.parse(options ?? {}))
         : await office[action]("dingtalk");
+      await refreshOfficeInstructions();
+      return state;
+    },
+    async wecomOffice(action, options) {
+      const office = officeRuntime();
+      const state = action === "state" ? await office.getState("wecom")
+        : action === "start" ? await office.start("wecom", OfficeIntegrationStartOptionsSchema.parse(options ?? {}))
+        : await office[action]("wecom");
       await refreshOfficeInstructions();
       return state;
     },

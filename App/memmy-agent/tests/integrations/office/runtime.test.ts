@@ -9,9 +9,12 @@ import {
   disposeOfficeRuntime,
 } from "../../../src/integrations/office/runtime.js";
 import { ContextBuilder } from "../../../src/core/agent-runtime/context.js";
+import { createChannelAdmin } from "../../../src/entrypoints/frontend-bridge/channels-api.js";
+import type { ChannelManager } from "../../../src/integrations/channels/manager.js";
 
 const mock = vi.hoisted(() => ({
   accountId: "first-account",
+  channels: {} as Record<string, unknown>,
   instances: [] as any[],
   binding: vi.fn(async () => ({ instructions: "" })),
 }));
@@ -19,13 +22,17 @@ vi.mock("../../../src/config/loader.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../src/config/loader.js")>();
   return {
     ...original,
-    loadConfig: () => ({ app: { userId: mock.accountId }, channels: { modelExtra: {} } }),
+    loadConfig: () => ({ app: { userId: mock.accountId }, channels: { modelExtra: mock.channels } }),
   };
 });
 vi.mock("../../../src/integrations/office/office-integrations.js", () => ({
   OfficeIntegrations: class {
     dispose = vi.fn(async () => undefined);
     getEngineBinding = mock.binding;
+    getState = vi.fn(async () => ({ provider: "wecom", status: "ready", cliName: "wecom-cli" }));
+    start = vi.fn(async () => ({ provider: "wecom", status: "installing", cliName: "wecom-cli" }));
+    cancel = vi.fn(async () => ({ provider: "wecom", status: "needsAuthorization", cliName: "wecom-cli" }));
+    disable = vi.fn(async () => ({ provider: "wecom", status: "disabled", cliName: "wecom-cli" }));
     constructor(readonly options: any) {
       mock.instances.push(this);
     }
@@ -37,6 +44,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
   mock.instances = [];
   mock.accountId = "first-account";
+  mock.channels = {};
   mock.binding.mockReset();
   mock.binding.mockResolvedValue({ instructions: "" });
   vi.unstubAllEnvs();
@@ -47,6 +55,36 @@ async function root() {
   vi.stubEnv("MEMMY_AGENT_DATA_DIR", value);
   return value;
 }
+it("routes WeCom admin actions to office setup and refreshes agent instructions", async () => {
+  await root();
+  const service = officeRuntime();
+  const admin = createChannelAdmin({} as ChannelManager);
+  await expect(admin.wecomOffice("start", { executable: "/untrusted" })).rejects.toThrow();
+  expect(service.start).not.toHaveBeenCalled();
+  await expect(admin.wecomOffice("start")).resolves.toMatchObject({ status: "installing" });
+  expect(service.start).toHaveBeenCalledExactlyOnceWith("wecom", {});
+  await expect(admin.wecomOffice("state")).resolves.toMatchObject({ status: "ready" });
+  expect(service.getState).toHaveBeenCalledExactlyOnceWith("wecom");
+  await expect(admin.wecomOffice("cancel")).resolves.toMatchObject({ status: "needsAuthorization" });
+  expect(service.cancel).toHaveBeenCalledExactlyOnceWith("wecom");
+  await expect(admin.wecomOffice("disable")).resolves.toMatchObject({ status: "disabled" });
+  expect(service.disable).toHaveBeenCalledExactlyOnceWith("wecom");
+  expect(mock.binding).toHaveBeenCalledTimes(4);
+});
+
+it("reads the current WeCom bot credentials only within the owning employee runtime", async () => {
+  await root();
+  mock.channels.wecom = { enabled: true, botId: "bot-a", secret: "private-secret" };
+  officeRuntime();
+  const { getChannelConfig } = mock.instances[0].options;
+  expect(getChannelConfig("wecom")).toEqual(mock.channels.wecom);
+  mock.channels.wecom = { enabled: true, botId: "bot-b", secret: "rotated-secret" };
+  expect(getChannelConfig("wecom")).toEqual(mock.channels.wecom);
+  expect(getChannelConfig("feishu")).toBeNull();
+  mock.accountId = "second-account";
+  expect(getChannelConfig("wecom")).toBeNull();
+});
+
 it("exposes verified office CLI instructions to the agent, and removes them after disabling", async () => {
   const workspace = await root();
   officeRuntime();

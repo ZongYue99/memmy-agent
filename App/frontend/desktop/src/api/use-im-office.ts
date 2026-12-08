@@ -3,8 +3,8 @@ import type { OfficeIntegrationState, OfficeProvider, OfficeIntegrationStartOpti
 import type { ImOfficeClient } from "./im-office-client.js";
 import { imConnectionErrorMessage } from "./im-connection-errors.js";
 
-const isOfficeProvider = (value: string | null): value is "dingtalk" => value === "dingtalk";
-const PROVIDERS: OfficeProvider[] = ["dingtalk"];
+const isOfficeProvider = (value: string | null): value is "dingtalk" | "wecom" => value === "dingtalk" || value === "wecom";
+const PROVIDERS: OfficeProvider[] = ["dingtalk", "wecom"];
 
 /** Office setup has its own lifecycle; changing the message connection does not clear it. */
 export function useImOffice(selectedProvider: string | null, client: ImOfficeClient | null) {

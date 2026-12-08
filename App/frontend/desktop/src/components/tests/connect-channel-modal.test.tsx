@@ -74,7 +74,9 @@ describe("ConnectChannelModal", () => {
     expect(html).toContain("Connect WeCom by QR");
     expect(html).toContain("Already have a WeCom bot?");
     expect(html).not.toContain('type="password"');
-    expect(html).not.toContain("CLI");
+    expect(html).toContain("Install the WeCom CLI too");
+    expect(html).toContain("Official tool: wecom-cli");
+    expect(html).toContain("View authorization steps");
   });
 
   it("DingTalk defaults to MemMate's scan flow with manual setup and office opt-in", () => {

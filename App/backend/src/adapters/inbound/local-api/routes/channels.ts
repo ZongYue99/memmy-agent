@@ -31,12 +31,13 @@ const ChannelPollParamsSchema = ChannelProviderParamsSchema.extend({
 
 /** Registers register channel routes. */
 export function registerChannelRoutes(app: FastifyInstance, options: RegisterChannelRoutesOptions): void {
-  app.post("/api/v1/channels/dingtalk/office/:action", { preHandler: options.authenticateRuntimeToken },
+  app.post("/api/v1/channels/:provider/office/:action", { preHandler: options.authenticateRuntimeToken },
     withErrorEnvelope(async (request, reply) => {
-      const { action } = z.object({ action: z.enum(["state", "start", "cancel", "disable"]) }).parse(request.params);
+      const { provider, action } = z.object({ provider: z.enum(["dingtalk", "wecom"]), action: z.enum(["state", "start", "cancel", "disable"]) }).parse(request.params);
       const input = OfficeIntegrationStartOptionsSchema.parse(request.body ?? {});
-      if (!options.channels.dingtalkOffice) throw new Error("DingTalk office integration is unavailable");
-      return reply.send(OfficeIntegrationStateSchema.parse(await options.channels.dingtalkOffice(action, input)));
+      const office = provider === "wecom" ? options.channels.wecomOffice : options.channels.dingtalkOffice;
+      if (!office) throw new Error(`${provider} office integration is unavailable`);
+      return reply.send(OfficeIntegrationStateSchema.parse(await office(action, input)));
     }));
   app.get(
     "/api/v1/channels/definitions",

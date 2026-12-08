@@ -3579,7 +3579,8 @@ export class WebSocketChannel extends BaseChannel {
     const dingLogin = got.match(/^\/api\/channels\/dingtalk\/login\/(start|poll|cancel)$/);
     const wecomLogin = got.match(/^\/api\/channels\/wecom\/login\/(start|poll|cancel|disconnect)$/);
     const dingOffice = got.match(/^\/api\/channels\/dingtalk\/office\/(state|start|cancel|disable)$/);
-    if (dingLogin || wecomLogin || dingOffice) {
+    const wecomOffice = got.match(/^\/api\/channels\/wecom\/office\/(state|start|cancel|disable)$/);
+    if (dingLogin || wecomLogin || dingOffice || wecomOffice) {
       if (!this.checkApiToken(request)) return httpError(401, "Unauthorized");
       if (!this.channelAdmin) return httpError(503, "channel admin unavailable");
       if (String(request.method ?? "GET").toUpperCase() !== "POST") return httpError(405, "Method Not Allowed");
@@ -3591,6 +3592,8 @@ export class WebSocketChannel extends BaseChannel {
           ? await this.channelAdmin.wecomLogin(wecomLogin[1] as "start" | "poll" | "cancel" | "disconnect", body.pollToken, ConnectChannelInputSchema.parse(body.input ?? {}))
           : dingLogin
           ? await this.channelAdmin.dingtalkLogin(dingLogin[1] as "start" | "poll" | "cancel", body.pollToken)
+          : wecomOffice
+          ? await this.channelAdmin.wecomOffice(wecomOffice[1] as "state" | "start" | "cancel" | "disable", body)
           : await this.channelAdmin.dingtalkOffice(dingOffice![1] as "state" | "start" | "cancel" | "disable", body);
         return httpJsonResponse(result);
       } catch (error: any) { return httpError(500, error?.message ?? String(error)); }

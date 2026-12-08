@@ -18,6 +18,7 @@ import {
 import { requestJson } from "./http.js";
 
 export interface ChannelsClient {
+  wecomOffice?(action: "state" | "start" | "cancel" | "disable", options?: OfficeIntegrationStartOptions): Promise<OfficeIntegrationState>;
   dingtalkOffice?(action: "state" | "start" | "cancel" | "disable", options?: OfficeIntegrationStartOptions): Promise<OfficeIntegrationState>;
   listDefinitions(): Promise<ChannelDefinitionsResponse>;
   listConnections(): Promise<ChannelConnectionsResponse>;
@@ -47,6 +48,10 @@ export const channelEndpointPaths = {
 export function createHttpChannelsClient(config: RuntimeConfig): ChannelsClient {
   let qrCancellation: Promise<void> | undefined;
   return {
+    async wecomOffice(action, options) {
+      return requestJson({ config, path: `/api/v1/channels/wecom/office/${action}`, schema: OfficeIntegrationStateSchema,
+        init: { method: "POST" }, body: options ?? {} });
+    },
     async dingtalkOffice(action, options) {
       return requestJson({ config, path: `/api/v1/channels/dingtalk/office/${action}`, schema: OfficeIntegrationStateSchema,
         init: { method: "POST" }, body: options ?? {} });
