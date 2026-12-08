@@ -1,6 +1,7 @@
 /** Connect channel modal module. */
 import { useImOffice } from "../api/use-im-office.js";
 import { useImOfficeTranslation } from "../i18n/im-office-messages.js";
+import { useImConnectionsTranslation } from "../i18n/im-connections-messages.js";
 import { ImOfficePanel } from "./im-office-panel.js";
 import type { ImOfficeClient } from "../api/im-office-client.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -56,10 +57,18 @@ const CHANNEL_FORM_BODY_KEY: Partial<Record<ChannelProvider, ChannelMessageKey>>
   wechat: "tools.channel.wechatBody",
   feishu: "tools.channel.feishuBody",
   dingtalk: "tools.channel.dingtalkBody",
-  wecom: "tools.channel.wecomBody",
   discord: "tools.channel.discordBody",
   telegram: "tools.channel.telegramBody",
   imessage: "tools.channel.imessageBody"
+};
+
+const CHANNEL_CONNECTED_HINT_KEY: Partial<Record<ChannelProvider, ChannelMessageKey>> = {
+  feishu: "tools.channel.feishuConnectedHint",
+  dingtalk: "tools.channel.dingtalkConnectedHint",
+  wechat: "tools.channel.wechatConnectedHint",
+  telegram: "tools.channel.telegramConnectedHint",
+  discord: "tools.channel.discordConnectedHint",
+  imessage: "tools.channel.imessageConnectedHint"
 };
 
 const FEISHU_FORM_PERMISSION_NOTE_ITEMS: ReadonlyArray<{
@@ -116,6 +125,9 @@ export interface ConnectChannelModalProps {
 /** Handles connect channel modal. */
 export function ConnectChannelModal(props: ConnectChannelModalProps) {
   const { t } = useTranslation();
+  const { channel: channelCatalog } = useImConnectionsTranslation();
+  const localizedChannel = props.channel ? channelCatalog[props.channel.slug as keyof typeof channelCatalog] : undefined;
+  const channel = props.channel && localizedChannel ? { ...props.channel, ...localizedChannel } : props.channel;
   const provider = toChannelProvider(props.channel?.slug);
   const autoQrProvider = provider === "dingtalk" || provider === "wecom";
   const { t: officeT } = useImOfficeTranslation();
@@ -284,7 +296,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
     try {
       if (qrRefreshCount.current >= 3) {
         setQrExpired(true);
-        setErrorMessage(officeT("expired"));
+        setErrorMessage(t("tools.channel.qrExpired"));
         await props.client.cancelPendingConnect?.("wecom");
         props.onChanged();
         return;
@@ -292,7 +304,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
       qrRefreshCount.current += 1;
       await handleConnect();
     } finally { replacingQr.current = false; }
-  }, [handleConnect, officeT, props]);
+  }, [handleConnect, t, props]);
 
   const handlePoll = useCallback(async () => {
     if (!provider || !connectResponse?.pollToken || polling.current) {
@@ -312,7 +324,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
         await replaceExpiredQr();
         return;
       }
-      if (response.status === "expired") setErrorMessage(officeT("expired"));
+      if (response.status === "expired") setErrorMessage(t("tools.channel.qrExpired"));
       applyConnectResponse({
         provider,
         response,
@@ -330,7 +342,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
       setErrorMessage(toErrorMessage(error));
       setPhase("error");
     } finally { polling.current = false; }
-  }, [connectResponse?.pollToken, props, provider, autoQrProvider, officeT, replaceExpiredQr]);
+  }, [connectResponse?.pollToken, props, provider, autoQrProvider, t, replaceExpiredQr]);
 
   const handleDisconnect = useCallback(async () => {
     if (!provider) {
@@ -399,7 +411,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
     }
   };
 
-  if (!props.open || !props.channel) {
+  if (!props.open || !channel) {
     return null;
   }
 
@@ -413,7 +425,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
         aria-modal="true"
         aria-labelledby="channel-connect-title"
         tabIndex={-1}
-        className="bg-white border border-stone-200 rounded-3xl shadow-large w-full max-w-[460px] overflow-hidden animate-fade-up focus:outline-none focus:ring-0"
+        className="bg-white border border-stone-200 rounded-3xl shadow-large w-full max-w-[460px] max-h-[calc(100dvh-32px)] overflow-y-auto animate-fade-up focus:outline-none focus:ring-0"
         style={{
           animationDuration: "200ms",
           animationTimingFunction: "cubic-bezier(0.25, 0.46, 0.45, 0.94)",
@@ -426,12 +438,12 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
           <div className="flex items-start justify-between">
             <div className="flex-1 min-w-0 pr-2">
               <div className="flex items-center gap-2">
-                <IntegrationLogoBadge slug={props.channel.slug} name={props.channel.name} surface={props.channel.surface} />
+                <IntegrationLogoBadge slug={channel.slug} name={channel.name} surface={channel.surface} />
                 <h2 id="channel-connect-title" className="text-base font-semibold text-stone-900">
-                  {phase === "connected" ? `${t("tools.modal.manage")} ${props.channel.name}` : `${t("tools.modal.connect")} ${props.channel.name}`}
+                  {phase === "connected" ? `${t("tools.modal.manage")} ${channel.name}` : `${t("tools.modal.connect")} ${channel.name}`}
                 </h2>
               </div>
-              <p className="text-xs text-stone-400 mt-1.5 line-clamp-2">{props.channel.description}</p>
+              <p className="text-xs text-stone-400 mt-1.5 line-clamp-2">{channel.description}</p>
             </div>
             <button
               type="button"
@@ -450,7 +462,7 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
           {renderChannelPhaseBody({
             phase,
             provider,
-            channel: props.channel,
+            channel,
             connectResponse,
             credentials,
             setupMethod,
@@ -469,9 +481,9 @@ export function ConnectChannelModal(props: ConnectChannelModalProps) {
             t, officeT
           })}
           {qrExpired ? <p role="alert" className="text-sm text-stone-500">{errorMessage}</p> : null}
-          {autoQrProvider && setupMethod === "scan" && (phase === "starting" || phase === "pendingQr" || phase === "error") ? <button type="button" className="w-full text-xs text-stone-500" onClick={() => void changeSetupMethod("manual")}>{officeT("useManual", { name: props.channel.name })}</button> : null}
-          {autoQrProvider && setupMethod === "scan" && (phase === "pendingQr" || phase === "error") ? <button type="button" className="w-full text-xs text-action-sky" onClick={() => { qrRefreshCount.current = 0; void handleConnect(); }}>{officeT("renew")}</button> : null}
-          {provider === "dingtalk" || provider === "wecom" ? <ImOfficePanel provider={provider} name={props.channel.name} connected={phase === "connected"}
+          {autoQrProvider && setupMethod === "scan" && (phase === "starting" || phase === "pendingQr" || phase === "error") ? <button type="button" className="w-full text-xs text-stone-500" onClick={() => void changeSetupMethod("manual")}>{officeT("useManual", { name: channel.name })}</button> : null}
+          {autoQrProvider && setupMethod === "scan" && (phase === "pendingQr" || phase === "error") ? <button type="button" className="w-full text-xs text-action-sky" onClick={() => { qrRefreshCount.current = 0; void handleConnect(); }}>{t("tools.channel.qrRefresh")}</button> : null}
+          {provider === "dingtalk" || provider === "wecom" ? <ImOfficePanel provider={provider} name={channel.name} connected={phase === "connected"}
             checked={officeSelected} onCheckedChange={setOfficeSelected} state={office.states[provider]} busy={office.busyProvider === provider}
             error={office.errors[provider]} onStart={(options) => void office.run(provider, "start", options)}
             onCancel={() => void office.run(provider, "cancel")} onDisable={() => void office.run(provider, "disable")} onLater={handleClose} /> : null}
@@ -656,7 +668,8 @@ function renderChannelPhaseBody(input: {
   officeT: ReturnType<typeof useImOfficeTranslation>["t"];
 }): ReactNode {
   if (input.phase === "starting") {
-    return <p className="text-sm text-stone-500">{input.t("tools.connect.connecting")}</p>;
+    return <p role="status" className="text-sm text-stone-500">{input.provider && QR_CHANNELS.includes(input.provider) && input.setupMethod === "scan"
+      ? input.t("tools.modal.qrPending") : input.t("tools.channel.connectingBody", { name: input.channel.name })}</p>;
   }
 
   if (input.phase === "connected") {
@@ -666,6 +679,8 @@ function renderChannelPhaseBody(input: {
           <span className="w-2 h-2 rounded-full bg-sage-500" />
           <span>{input.t("tools.channel.connected", { name: input.channel.name })}</span>
         </div>
+        {input.provider ? <p className="text-sm text-stone-600">{input.provider === "wecom" ? input.officeT("wecomHint") : input.t(CHANNEL_CONNECTED_HINT_KEY[input.provider]!)}</p> : null}
+        {input.provider && input.provider !== "feishu" && input.provider !== "dingtalk" && input.provider !== "wecom" ? <p className="text-xs text-stone-500">{input.officeT(({ wechat: "wechatOperations", telegram: "telegramOperations", discord: "discordOperations", imessage: "imessageOperations" } as const)[input.provider])}</p> : null}
         {input.lastError ? input.provider === "feishu" ? renderFeishuPermissionBanner(input.lastError, input.t) : <p role="alert">{input.lastError}</p> : null}
         <div className="grid grid-cols-2 gap-3">
           <button
@@ -752,7 +767,7 @@ function renderChannelPhaseBody(input: {
           className="w-full rounded-xl border border-stone-200 bg-white text-stone-700 text-sm font-normal py-2 hover:bg-stone-50 transition-colors"
           onClick={input.onDismiss}
         >
-          {input.t("common.dismiss")}
+          {input.t("tools.channel.continueSetup")}
         </button>
       </>
     );
@@ -801,7 +816,7 @@ function renderChannelPhaseBody(input: {
   }
   return (
     <>
-      {bodyKey ? <p className="text-sm font-normal text-stone-600">{input.t(bodyKey)}</p> : null}
+      {input.provider === "wecom" ? <p className="text-sm font-normal text-stone-600">{input.officeT("wecomBody")}</p> : bodyKey ? <p className="text-sm font-normal text-stone-600">{input.t(bodyKey)}</p> : null}
       {renderChannelTutorialLink(input.provider, input.t)}
       {input.provider === "feishu" ? renderFeishuFormPermissionNote(input.t) : null}
       {input.provider === "imessage" ? (

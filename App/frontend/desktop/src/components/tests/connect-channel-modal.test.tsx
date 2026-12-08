@@ -28,9 +28,10 @@ describe("ConnectChannelModal", () => {
   it("WeChat idle 相位显示扫码连接说明和一键连接按钮，不需要填凭证", () => {
     const html = renderModal(baseChannel, { language: "zh-CN" });
 
-    expect(html).toContain("连接 WeChat");
-    expect(html).toContain("使用微信扫码连接此消息渠道");
+    expect(html).toContain("连接 微信");
+    expect(html).toContain("使用手机微信扫描二维码，并在手机上确认。Memmy 会自动检测连接结果。");
     expect(html).toContain("rounded-3xl");
+    expect(html).toContain("max-h-[calc(100dvh-32px)] overflow-y-auto");
     expect(html).not.toContain("Memmy 微信应用 ID");
     expect(html).not.toContain("暂未支持，敬请期待～");
     expect(html).not.toContain("disabled=\"\"");
@@ -49,8 +50,8 @@ describe("ConnectChannelModal", () => {
     });
 
     expect(html).toContain("data:image/png;base64,abc");
-    expect(html).toContain("I&#x27;ve scanned");
-    expect(html).toContain("Waiting for WeChat authorization...");
+    expect(html).toContain("Check connection now");
+    expect(html).toContain("Scan with WeChat on your phone and confirm. The connection is checked automatically.");
   });
 
   it("WeChat pendingQr 后不刷新父页面，避免二维码等待态被连接列表覆盖", () => {
@@ -62,7 +63,7 @@ describe("ConnectChannelModal", () => {
     const html = renderModal({ ...baseChannel, slug: "feishu", name: "Feishu", authKind: "apiKey" });
 
     expect(html).toContain("Connect Feishu");
-    expect(html).toContain("Scan with the Feishu app to create a bot and connect it automatically.");
+    expect(html).toContain("Scan with Feishu on your phone and confirm app creation. Memmy connects the bot automatically.");
     expect(html).toContain("Scan to create and connect");
     expect(html).toContain("App ID");
     expect(html).not.toContain("App Secret");
@@ -134,7 +135,7 @@ describe("ConnectChannelModal", () => {
     const html = renderModal({ ...baseChannel, slug: "line", name: "LINE", authKind: "none" });
 
     expect(html).toContain("Connect LINE");
-    expect(html).toContain("This channel connection is coming soon; awaiting backend");
+    expect(html).toContain("This channel is unavailable on this device. iMessage requires the local Messages app on macOS.");
     expect(html).toContain("disabled=\"\"");
     expect(html).not.toContain("open a browser window");
   });

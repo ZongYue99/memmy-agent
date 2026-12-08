@@ -1,0 +1,79 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { ConnectChannelModal } from "../../components/connect-channel-modal.js";
+import { ImOfficePanel } from "../../components/im-office-panel.js";
+import { I18nProvider } from "../i18n-provider.js";
+import { enUSImConnectionsMessages, zhCNImConnectionsMessages, localizedImChannelName } from "../im-connections-messages.js";
+import { formatMessage, messageCatalogs, type MessageKey, type ResolvedLanguage } from "../messages.js";
+import { agentChannelDisplay, getIntegrationMeta, imChannelTitleDisplay } from "../../integrations/integration-meta.js";
+import type { ChannelsClient } from "../../api/channels-client.js";
+
+const providers = ["wechat", "feishu", "dingtalk", "wecom", "telegram", "discord", "imessage"] as const;
+const languages: ResolvedLanguage[] = ["zh-CN", "en-US"];
+const client: ChannelsClient = {
+  listDefinitions: vi.fn(), listConnections: vi.fn(), connect: vi.fn(), pollConnect: vi.fn(),
+  disconnect: vi.fn(), reportConnectionEvent: vi.fn()
+};
+
+describe.each(languages)("IM copy in %s", language => {
+  const catalog = language === "en-US" ? enUSImConnectionsMessages : zhCNImConnectionsMessages;
+  it.each(providers)("renders %s's localized name, description and connected guidance", provider => {
+    const channel = getIntegrationMeta(provider, "channel")!;
+    const html = renderToStaticMarkup(<I18nProvider language={language}><ConnectChannelModal
+      open channel={channel} client={client} onClose={vi.fn()} onChanged={vi.fn()}
+      forcedPhase="connected" connection={{ id: "fixture", toolkit: provider, status: "connected" }}
+    /></I18nProvider>);
+    expect(html).toContain(catalog.channel[provider].name);
+    expect(html).toContain(catalog.channel[provider].description);
+    expect(html).toContain(formatMessage(messageCatalogs[language]["tools.channel.connected"], { name: catalog.channel[provider].name }));
+    if (provider !== "wecom") expect(html).toContain(messageCatalogs[language][`tools.channel.${provider}ConnectedHint` as MessageKey]);
+    else expect(html).toContain(language === "en-US" ? "Open the connected smart bot in WeCom" : "在企业微信中打开刚连接的智能机器人");
+    expect(html).not.toContain("MemMate");
+    if (language === "en-US") expect(html).not.toMatch(/\p{Script=Han}/u);
+  });
+
+  it.each(["wechat", "feishu", "dingtalk", "wecom"] as const)("renders %s QR instructions and the manual check action", provider => {
+    const channel = getIntegrationMeta(provider, "channel")!;
+    const html = renderToStaticMarkup(<I18nProvider language={language}><ConnectChannelModal
+      open channel={channel} client={client} onClose={vi.fn()} onChanged={vi.fn()}
+      forcedPhase="pendingQr" forcedConnectResponse={{ status: "pendingQr", connectionId: "fixture", pollToken: "fixture", qrCodeDataUrl: "data:image/png;base64,fixture" }}
+    /></I18nProvider>);
+    expect(html).toContain(messageCatalogs[language]["tools.channel.scanned"]);
+    expect(html).toContain(provider === "feishu" ? messageCatalogs[language]["tools.channel.feishuQrHint"] : formatMessage(messageCatalogs[language]["tools.channel.pendingQr"], { name: catalog.channel[provider].name }));
+    expect(html).not.toMatch(/\{name\}/);
+  });
+
+  it("localizes IM task titles and queue labels without changing the stored title", () => {
+    for (const provider of providers) {
+      expect(agentChannelDisplay(provider, language)?.name).toBe(catalog.channel[provider].name);
+      const title = `User task · ${zhCNImConnectionsMessages.channel[provider].name}`;
+      expect(imChannelTitleDisplay(title, language)).toEqual({ title: "User task", slug: provider, channelName: catalog.channel[provider].name });
+    }
+    expect(localizedImChannelName(language, "weixin")).toBe(catalog.channel.wechat.name);
+  });
+
+  it("renders WeCom's platform-managed office permissions in the selected language", () => {
+    const html = renderToStaticMarkup(<I18nProvider language={language}><ImOfficePanel
+      provider="wecom" name={catalog.channel.wecom.name} connected checked busy={false}
+      state={{ provider: "wecom", status: "ready", cliName: "wecom-cli", identity: "bot", capabilities: ["messages", "calendar", "documents"].map(id => ({ id, status: "unknown" })) }}
+      onCheckedChange={vi.fn()} onStart={vi.fn()} onCancel={vi.fn()} onDisable={vi.fn()} onLater={vi.fn()}
+    /></I18nProvider>);
+    expect(html).toContain(language === "en-US" ? "Manage in WeCom" : "在企微中管理");
+    expect(html).toContain(language === "en-US" ? "View authorization steps" : "查看授权步骤");
+    if (language === "en-US") expect(html).not.toMatch(/\p{Script=Han}/u);
+  });
+});
+
+it("keeps both IM catalogs complete with matching placeholders and English text", () => {
+  function check(zh: Record<string, unknown>, en: Record<string, unknown>) {
+    expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort());
+    for (const [key, value] of Object.entries(zh)) {
+      if (typeof value === "string") {
+        expect(en[key]).toBeTypeOf("string");
+        expect(String(en[key])).not.toMatch(/\p{Script=Han}/u);
+        expect(value.match(/\{\w+\}/g) ?? []).toEqual(String(en[key]).match(/\{\w+\}/g) ?? []);
+      } else check(value as Record<string, unknown>, en[key] as Record<string, unknown>);
+    }
+  }
+  check(zhCNImConnectionsMessages, enUSImConnectionsMessages);
+});

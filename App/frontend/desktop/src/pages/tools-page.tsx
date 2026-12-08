@@ -14,6 +14,7 @@ import { Memmy } from "../components/mascot/memmy.js";
 import { CATEGORY_TABS, getAllIntegrationMeta, type IntegrationCategoryTab, type IntegrationMeta } from "../integrations/integration-meta.js";
 import { deriveIntegrationState } from "../integrations/connection-state.js";
 import { useTranslation } from "../i18n/use-translation.js";
+import { useImConnectionsTranslation } from "../i18n/im-connections-messages.js";
 import { appActions, loadToolConnectionRecords, toolsActions } from "../state/app-actions.js";
 import { useAppState } from "../state/app-state.js";
 import { selectConnectionForIntegration, selectStatusPrioritizedIntegrations, selectVisibleIntegrations, type ToolsState } from "../state/tools-slice.js";
@@ -168,7 +169,8 @@ export function shouldLoadConnectionsForPage(status: ToolsState["status"]): bool
 
 /** Handles tools page view. */
 export function ToolsPageView(props: ToolsPageViewProps) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
+  const { t: imT } = useImConnectionsTranslation();
   const search = props.search ?? "";
   const activeCategory = props.activeCategory ?? "All";
   const section = props.section ?? "connections";
@@ -177,14 +179,14 @@ export function ToolsPageView(props: ToolsPageViewProps) {
   useEffect(() => {
     setVisitedSections((current) => current.has(section) ? current : new Set([...current, section]));
   }, [section]);
-  const allIntegrations = useMemo(() => getAllIntegrationMeta(), []);
+  const allIntegrations = useMemo(() => getAllIntegrationMeta(language), [language]);
   const unavailableIntegrationsClient = useMemo(
     () => createUnavailableIntegrationsClient(t("tools.error.initializing")),
     [t]
   );
   const unavailableChannelsClient = useMemo(
-    () => createUnavailableChannelsClient(t("tools.error.initializing")),
-    [t]
+    () => createUnavailableChannelsClient(imT("clientUnavailable")),
+    [imT]
   );
   const connectionFilter = props.connectionFilter ?? "all";
   const toolsSearch = props.searchBySection?.connections ?? search;
@@ -277,7 +279,7 @@ export function ToolsPageView(props: ToolsPageViewProps) {
             onClick={() => section === "plugins"
               ? props.onPluginFilterChange?.(statusFilter === "all" ? "installed" : "all")
               : props.onConnectionFilterChange?.(statusFilter === "all" ? "connected" : "all", section)}>
-            {`${t(section === "plugins" ? "memory.cliInstalled" : "settings.computerUse.connected")} (${statusCount})`}
+            {`${section === "channels" ? imT("cardConnected") : t(section === "plugins" ? "memory.cliInstalled" : "settings.computerUse.connected")} (${statusCount})`}
           </button>
           <button type="button" className="memory-refresh-button tools-page-refresh"
             aria-label={t("common.refresh")} title={t("common.refresh")}

@@ -1400,7 +1400,7 @@ export function HomePage(props: { hiddenSurface?: boolean } = {}) {
   const activeConversationTitle = state.agent.currentSessionKey
     ? activeTask?.title.trim() || t("home.title")
     : t("home.title");
-  const activeImTitleDisplay = imChannelTitleDisplay(activeConversationTitle);
+  const activeImTitleDisplay = imChannelTitleDisplay(activeConversationTitle, language);
   const activeConversationTitleDisplay = formatConversationTitleForDisplay(activeImTitleDisplay?.title ?? activeConversationTitle);
   const sessionArtifactClient = useMemo(() => {
     const client = clients?.memmyAgent;

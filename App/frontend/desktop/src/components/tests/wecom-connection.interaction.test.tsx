@@ -122,7 +122,7 @@ it("automatically replaces expired QR codes three times, then requires manual re
   expect(client.cancelPendingConnect).toHaveBeenCalledExactlyOnceWith("wecom");
   await act(async () => vi.advanceTimersByTimeAsync(5000));
   expect(client.connect).toHaveBeenCalledTimes(4);
-  await click("Request new authorization");
+  await click("Refresh QR code");
   expect(client.connect).toHaveBeenCalledTimes(5);
 });
 it("does not register or reconnect when managing an existing bot", async () => {

@@ -2,6 +2,15 @@
 import type { ChannelConnection, ChannelDefinition } from "@memmy/local-api-contracts";
 type ChannelCardStatus = "connected" | "connecting" | "expired" | "error" | "disconnected" | "unsupported";
 
+// MemMate card text, using Memmy's normalized pending state.
+export const IM_CHANNEL_CARD_TEXT = {
+  connected: { label: "cardConnected", action: "manageConnection", description: "cardStateManage" },
+  pending: { label: "cardConnecting", action: "viewProgress", description: "cardStateConnecting" },
+  expired: { label: "cardExpired", action: "reconnect", description: "cardStateExpired" },
+  error: { label: "cardError", action: "retry", description: "cardStateError" },
+  disconnected: { label: "cardNotConnected", action: "startConnection", description: "cardStateConnect" }
+} as const;
+
 export function channelCardStatus(
   definition: Pick<ChannelDefinition, "enabled">,
   connection: ChannelConnection | undefined
