@@ -1,5 +1,4 @@
 import { disposeOfficeRuntime } from "../../integrations/office/runtime.js";
-import { deliverableArtifactKind } from "@memmy/local-api-contracts";
 import { Command } from "commander";
 import { mutateRuntimeConfig, mutateRuntimeConfigSync } from "@memmy/migrations";
 import fs from "node:fs";
@@ -48,6 +47,7 @@ import {
 } from "../../config/loader.js";
 import { Config } from "../../config/schema.js";
 import { getCliHistoryPath, getDataDir, getWorkspacePath, getWorkspaceStatePath } from "../../config/paths.js";
+import { collectScheduleRunOutput } from "../../cron/schedule-artifacts.js";
 import { CronService } from "../../cron/service.js";
 import { CronJob, CronPayload } from "../../cron/types.js";
 import { HeartbeatService } from "../../heartbeat/service.js";
@@ -1444,6 +1444,8 @@ export async function gateway({
       msgTool instanceof MessageTool ? msgTool.setRecordChannelDelivery(true) : null;
     let content = "";
     let sentInCronTarget = false;
+    const deliveredContents: string[] = [];
+    const deliveredMedia: string[] = [];
     const messageSendCallback =
       channel === "websocket"
         ? async (msg: OutboundMessage) => {
@@ -1456,14 +1458,25 @@ export async function gateway({
               msg,
               sameCronTarget ? { record: true, sessionKey: targetSessionKey } : {},
             );
-            if (sameCronTarget) sentInCronTarget = true;
+            if (sameCronTarget) {
+              sentInCronTarget = true;
+              if (typeof msg.content === "string" && msg.content.trim()) {
+                deliveredContents.push(msg.content.trim());
+              }
+              if (Array.isArray(msg.media) && msg.media.length) {
+                deliveredMedia.push(...msg.media);
+              }
+            }
           }
         : null;
+
+    const cronSessionKey = `cron:${job.id}`;
+    const turnStartIndex = loop.sessions?.get?.(cronSessionKey)?.messages?.length ?? 0;
 
     return cronDeliveryContext.run(cronContext, async () => {
       try {
         const response = await loop.processDirect(prompt, {
-          sessionKey: `cron:${job.id}`,
+          sessionKey: cronSessionKey,
           channel,
           chatId,
           ...(signal ? { abortSignal: signal } : {}),
@@ -1478,13 +1491,16 @@ export async function gateway({
           sessionBindingOverride: targetSessionBinding,
         });
         if (signal?.aborted) return null;
-        content = response?.content ?? "";
-        if (run && response?.media) {
-          run.artifacts = response.media.flatMap(url => {
-            const kind = deliverableArtifactKind(url);
-            return kind ? [{ id: crypto.randomUUID(), name: path.basename(url), kind, url }] : [];
-          });
-        }
+        const turnMessages = loop.sessions?.get?.(cronSessionKey)?.messages?.slice(turnStartIndex) ?? [];
+        const output = collectScheduleRunOutput({
+          cwd: targetSessionBinding?.cwd ?? loop.workspace,
+          messages: turnMessages,
+          deliveredMedia,
+          deliveredContents,
+          response,
+        });
+        content = output.summary;
+        if (run) run.artifacts = output.artifacts;
         if (response?.metadata?.modelErrorCategory) {
           throw new Error(`scheduled task model failure: ${String(response.metadata.modelErrorCategory)}`);
         }

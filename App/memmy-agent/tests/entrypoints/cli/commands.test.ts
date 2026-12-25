@@ -1107,6 +1107,63 @@ describe("CLI command helpers", () => {
     } finally { await runtime.stop(); }
   });
 
+  it("collects artifacts, summary and IM delivery content from message-tool callbacks and current-turn tool records when final response is null", async () => {
+    const processDirect = vi.fn(async (_prompt: string, options: any) => {
+      const cronSession = sessionsByKey.get(options.sessionKey) ?? fakeLoop.sessions.getOrCreate(options.sessionKey);
+      cronSession.messages.push(
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            { id: "call-write", function: { name: "write_file", arguments: JSON.stringify({ path: "reports/weekly.md" }) } },
+            { id: "call-img", function: { name: "generate_image", arguments: JSON.stringify({ prompt: "Shanghai" }) } },
+          ],
+        },
+        { role: "tool", tool_call_id: "call-write", name: "write_file", content: "File written." },
+        { role: "tool", tool_call_id: "call-img", name: "generate_image", content: JSON.stringify({ artifacts: [{ path: "/tmp/cover.png" }] }) },
+      );
+      await options.messageSendCallback(new OutboundMessage({
+        channel: "websocket",
+        chatId: "chat-1",
+        content: "PDF ready",
+        media: ["/tmp/guide.pdf", "/tmp/guide.pdf", "/tmp/cover.png", "/tmp/ignore.sh"],
+      }));
+      return null;
+    });
+    const { runtime, fakeLoop, sessionsByKey } = await startCronGatewayWithFakeLoop({ processDirect });
+    try {
+      const job = makeCronJob(new CronPayload({ message: "Generate guide", channel: "websocket",
+        to: "chat-1", sessionKey: "websocket:chat-1", deliver: true }));
+      const priorSession = fakeLoop.sessions.getOrCreate(`cron:${job.id}`);
+      priorSession.messages.push(
+        { role: "assistant", tool_calls: [{ id: "old-call", function: { name: "write_file", arguments: JSON.stringify({ path: "/tmp/stale.pdf" }) } }] },
+        { role: "tool", tool_call_id: "old-call", name: "write_file", content: "Successfully wrote /tmp/stale.pdf" },
+      );
+      job.desktop = { anchorMs: Date.now(), intent: "test-artifacts", definition: {
+        name: job.name, prompt: job.payload.message, projectId: null, engineId: "memmy", instanceId: "memmy",
+        modelMode: "auto", model: null, modelPresetId: null, attachments: [],
+        rule: { kind: "daily", time: "10:00" }, timeZone: "Asia/Shanghai", activeFrom: null, activeUntil: null,
+        delivery: { enabled: true, channel: "dingtalk", recipientLabel: "DingTalk" },
+      } };
+      const push = vi.spyOn(runtime.manager, "pushScheduleResult").mockResolvedValue("delivered");
+      await runtime.cron.executeJob(job, false);
+      const expectedWorkspace = fs.realpathSync(fakeLoop.workspace);
+      const expectedWeekly = path.join(expectedWorkspace, "reports/weekly.md");
+      expect(push).toHaveBeenCalledWith("dingtalk", "PDF ready");
+      expect(job.state.runHistory[0].detail).toMatchObject({
+        status: "completed",
+        trigger: "scheduled",
+        summary: "PDF ready",
+        deliveryStatus: "delivered",
+        artifacts: [
+          { id: expectedWeekly, name: "weekly.md", kind: "file", url: expectedWeekly },
+          { id: "/tmp/cover.png", name: "cover.png", kind: "image", url: "/tmp/cover.png" },
+          { id: "/tmp/guide.pdf", name: "guide.pdf", kind: "file", url: "/tmp/guide.pdf" },
+        ],
+      });
+    } finally { await runtime.stop(); }
+  });
+
   it("delivers WebUI cron fallback messages as non-streaming proactive transcript messages", async () => {
     const processDirect = vi.fn(async () => ({ content: "cron final", metadata: {} }));
     const { runtime, fakeLoop, sessionsByKey } = await startCronGatewayWithFakeLoop({ processDirect });
