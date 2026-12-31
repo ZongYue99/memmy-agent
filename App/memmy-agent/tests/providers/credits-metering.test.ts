@@ -2,6 +2,7 @@ import { billingScope, inboundBillingTurn } from "../../src/providers/billing-tu
 import { InboundMessage } from "../../src/core/runtime-messages/events.js";
 import { describe, expect, it, vi } from "vitest";
 import { OpenAICompatProvider } from "../../src/providers/openai-compat-provider.js";
+import { FallbackProvider } from "../../src/providers/fallback-provider.js";
 import { LLMProvider } from "../../src/providers/base.js";
 const started = { type: "usage.started", callId: "call_test", resumeToken: "private-resume" };
 const delta = { choices: [{ delta: { content: "partial answer" } }] };
@@ -9,6 +10,44 @@ const settled = { type: "usage.settled", userId: "7", accountVersion: 4, callId:
 const spec = { name: "memmy_account" };
 
 describe("credits transport", () => {
+  it.each(["PLATFORM_MODEL_BUSY", "PLATFORM_DAILY_USAGE_LIMIT_REACHED"])(
+    "keeps %s in the account error detail and stops retries for streaming and non-streaming calls", async (code) => {
+      const provider = new OpenAICompatProvider({ spec, apiBase: "http://127.0.0.1/v1", apiKey: "fake" });
+      const create = vi.fn().mockRejectedValue({
+        status: 503, error: { code, message: "busy" }, message: "503 busy", headers: { "x-should-retry": "true" }
+      });
+      provider.client = { chat: { completions: { create } } };
+      for (const method of ["chat", "chatStream"] as const) {
+        const result = await provider[method]({ messages: [{ role: "user", content: "test" }] });
+        expect(result.errorCode).toBe(code.toLowerCase());
+        expect(result.content).toContain(code);
+        expect(result.errorCategory).not.toBe("quota_exhausted");
+        expect(LLMProvider.isTransientResponse(result)).toBe(false);
+        expect(FallbackProvider.shouldFallback(result)).toBe(false);
+      }
+      expect(create).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it("keeps a platform rejection returned as a structured response", async () => {
+    const provider = new OpenAICompatProvider({ spec, apiBase: "http://127.0.0.1/v1", apiKey: "fake" });
+    const create = vi.fn().mockResolvedValue({ error: { code: "PLATFORM_MODEL_BUSY", message: "busy" } });
+    provider.client = { chat: { completions: { create } } };
+    const result = await provider.chat({ messages: [{ role: "user", content: "test" }] });
+    expect(result.content).toContain("PLATFORM_MODEL_BUSY");
+    expect(result.errorShouldRetry).toBe(false);
+  });
+
+  it("does not label an independent provider's 503 as a platform restriction", async () => {
+    const provider = new OpenAICompatProvider({ spec: { name: "openai" }, apiType: "chatCompletions",
+      apiBase: "http://127.0.0.1/v1", apiKey: "fake" });
+    const create = vi.fn().mockRejectedValue({ status: 503, error: { code: "PLATFORM_MODEL_BUSY" }, message: "503 busy" });
+    provider.client = { chat: { completions: { create } } };
+    const result = await provider.chat({ messages: [{ role: "user", content: "test" }] });
+    expect(result.content).not.toContain("PLATFORM_MODEL_BUSY");
+    expect(LLMProvider.isTransientResponse(result)).toBe(true);
+  });
+
   it("does not retry a reserved balance or classify it as exhausted", async () => {
     const provider = new OpenAICompatProvider({ spec, apiBase: "http://127.0.0.1/v1", apiKey: "fake" });
     const create = vi.fn().mockRejectedValue({status:409, error:{code:"CREDIT_BALANCE_RESERVED", message:"积分暂被其他调用占用"}, message:"reserved"});

@@ -72,11 +72,20 @@ export function formatAgentModelError(content: string, t: Translate, options?: A
   const failureDetail = failedAt
     ? (structuredDetail ? `${failedAt}: ${structuredDetail}` : failedAt)
     : structuredDetail;
-  if (options?.modelError?.source !== "byok" && /\bCREDIT_BALANCE_RESERVED\b/i.test(`${content}\n${structuredDetail ?? ""}`)) {
-    return { title: t("agent.error.creditsReserved"), detail: null };
-  }
-  if (options?.modelError?.source !== "byok" && /\bCREDIT_CALL_UNCERTAIN\b/i.test(`${content}\n${structuredDetail ?? ""}`)) {
-    return { title: t("agent.error.creditsUncertain"), detail: null };
+  if (options?.modelError?.source !== "byok") {
+    const errorText = `${content}\n${structuredDetail ?? ""}`;
+    if (/\bPLATFORM_MODEL_BUSY\b/i.test(errorText)) {
+      return { title: t("agent.error.platformModelBusy"), detail: null };
+    }
+    if (/\bPLATFORM_DAILY_USAGE_LIMIT_REACHED\b/i.test(errorText)) {
+      return { title: t("agent.error.platformDailyUsageLimitReached"), detail: null };
+    }
+    if (/\bCREDIT_BALANCE_RESERVED\b/i.test(errorText)) {
+      return { title: t("agent.error.creditsReserved"), detail: null };
+    }
+    if (/\bCREDIT_CALL_UNCERTAIN\b/i.test(errorText)) {
+      return { title: t("agent.error.creditsUncertain"), detail: null };
+    }
   }
   if (options?.modelError?.category === "image_input_unsupported") {
     return {

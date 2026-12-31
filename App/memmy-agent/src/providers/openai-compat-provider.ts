@@ -113,6 +113,17 @@ export class OpenAICompatProvider extends LLMProvider {
     }
   }
 
+  private preservePlatformError(result: LLMResponse): LLMResponse {
+    if (result.finishReason !== "error" || specName(this.spec) !== "memmy_account") return result;
+    const code = result.errorCode;
+    if (code === "platform_model_busy" || code === "platform_daily_usage_limit_reached") {
+      // The desktop receives the error detail but not the SDK's separate errorCode.
+      result.content = `Error calling LLM: ${code.toUpperCase()}: ${result.content ?? ""}`;
+      result.errorShouldRetry = false;
+    }
+    return result;
+  }
+
   private creditRetryError(args: ChatArgs, error: LLMResponse): LLMResponse {
     if (specName(this.spec) !== "memmy_account") return error;
     const retry = this.creditRetries.get(args);
@@ -788,7 +799,7 @@ export class OpenAICompatProvider extends LLMProvider {
           chatExceptions.remember(key);
         }
         if (result.finishReason === "error" && (attempt.accepted || index === 1)) result.errorShouldRetry = false;
-        return result;
+        return this.preservePlatformError(result);
       } catch (error) {
         SitModelAttempt.current(args)?.error(error);
         if (isProviderAbortError(error)) throw error;
@@ -810,7 +821,7 @@ export class OpenAICompatProvider extends LLMProvider {
         }
         if ((attempt.accepted || index === 1) && !this.creditRetries.has(args)) result.errorShouldRetry = false;
         result.partialContent = attempt.partialContent;
-        return this.creditRetryError(args, result);
+        return this.preservePlatformError(this.creditRetryError(args, result));
       }
     }
     throw new Error("Unreachable protocol attempt");

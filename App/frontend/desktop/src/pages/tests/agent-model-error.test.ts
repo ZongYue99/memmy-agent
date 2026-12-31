@@ -14,6 +14,24 @@ const t = (key: string, values?: Record<string, string | number>) => {
 };
 
 describe("agent-model-error", () => {
+  it.each([
+    ["PLATFORM_MODEL_BUSY", "agent.error.platformModelBusy"],
+    ["PLATFORM_DAILY_USAGE_LIMIT_REACHED", "agent.error.platformDailyUsageLimitReached"]
+  ])("prioritizes %s over 503 for account errors only", (code, title) => {
+    const detail = `Error calling LLM: ${code}: Error: 503 busy`;
+    const error = { category: "model_failed" as const, source: "account" as const, detail };
+    expect(formatAgentModelError("localized", t, { modelError: error })).toEqual({ title, detail: null });
+    expect(formatAgentModelError(detail, t)).toEqual({ title, detail: null });
+    expect(isAgentCreditsError(detail, error)).toBe(false);
+    expect(formatAgentModelError(detail, t, { modelError: { ...error, source: "byok" } }))
+      .toEqual({ title: "无法连接到模型服务", detail });
+  });
+
+  it("does not treat an ordinary metering failure as a platform shutdown", () => {
+    const detail = "Error: 503 CREDIT_METER_UNAVAILABLE";
+    expect(formatAgentModelError(detail, t)).toEqual({ title: "无法连接到模型服务", detail });
+  });
+
   it("distinguishes a tool schema rejection from a model timeout and preserves the function name", () => {
     const detail = "400 Invalid schema for function 'mcp_plugins_plugin_review_cancel_4fe426b5': allOf is not allowed";
     expect(formatAgentModelError(`Error: ${detail}`, t)).toEqual({ title: "agent.error.toolSchemaInvalid", detail: `Error: ${detail}` });

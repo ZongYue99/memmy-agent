@@ -470,6 +470,27 @@ describe("AgentThreadMessages", () => {
     expect(html).toContain("agent-model-error-notice");
   });
 
+  it.each([
+    ["PLATFORM_MODEL_BUSY", "当前平台模型使用繁忙，请稍后重试。"],
+    ["PLATFORM_DAILY_USAGE_LIMIT_REACHED", "当前平台模型使用量已达上限，暂时无法继续使用。"]
+  ])("renders the %s title without raw error details", (code, title) => {
+    const html = renderToString(
+      <I18nProvider language="zh-CN">
+        <AgentThreadMessages
+          chatScopeKey="chat-platform-risk"
+          messages={[{
+            id: "risk", role: "assistant", content: "Error: 503",
+            modelError: { category: "model_failed", source: "account", detail: `Error calling LLM: ${code}: Error: 503` }
+          }]}
+        />
+      </I18nProvider>
+    );
+    expect(html).toContain(`class="agent-model-error-notice__title">${title}</p>`);
+    expect(html).not.toContain("agent-model-error-notice__detail");
+    expect(html).not.toContain("无法连接到模型服务");
+    expect(html).not.toContain("展开详情");
+  });
+
   it("renders quota-like normal answers as ordinary assistant content", () => {
     const content = "The quota, balance, credit and 额度 values are all healthy.";
     const html = renderToString(
